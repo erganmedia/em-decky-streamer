@@ -79,6 +79,21 @@ const BFRAMES_OPTIONS: DropdownOption[] = [
   { data: 3, label: "3" } as SingleDropdownOption
 ];
 
+// Webcam overlay position options
+const WEBCAM_POSITION_OPTIONS: DropdownOption[] = [
+  { data: "top-left", label: "Top Left" } as SingleDropdownOption,
+  { data: "top-right", label: "Top Right" } as SingleDropdownOption,
+  { data: "bottom-left", label: "Bottom Left" } as SingleDropdownOption,
+  { data: "bottom-right", label: "Bottom Right" } as SingleDropdownOption
+];
+
+// Webcam overlay size options (fraction of output width)
+const WEBCAM_SIZE_OPTIONS: DropdownOption[] = [
+  { data: "small", label: "Small" } as SingleDropdownOption,
+  { data: "medium", label: "Medium" } as SingleDropdownOption,
+  { data: "large", label: "Large" } as SingleDropdownOption
+];
+
 // Helper function to safely get an option from the list, always returning a valid option
 const getSelectedOption = <T,>(options: DropdownOption[], value: T | null | undefined): DropdownOption => {
   if (value === null || value === undefined) {
@@ -156,6 +171,13 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
   const [bframes, setBframes] = useState(0);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [detectedResolution, setDetectedResolution] = useState("");
+
+  // Webcam overlay settings
+  const [webcamEnabled, setWebcamEnabled] = useState(false);
+  const [webcamDevice, setWebcamDevice] = useState("");
+  const [webcamDeviceList, setWebcamDeviceList] = useState<{ data: string; label: string }[]>([{ data: "", label: "Auto (first detected)" }]);
+  const [webcamPosition, setWebcamPosition] = useState("bottom-right");
+  const [webcamSize, setWebcamSize] = useState("medium");
 
   // Build resolution options with dynamic native label
   const getResolutionOptions = (): DropdownOption[] => {
@@ -253,6 +275,23 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
       // Get detected display resolution
       const getDetectedRes = await serverAPI.callPluginMethod('get_detected_resolution', {});
       setDetectedResolution(getDetectedRes.result as string || "");
+
+      // Load webcam overlay settings
+      const getWebcamEnabled = await serverAPI.callPluginMethod('is_webcam_enabled', {});
+      setWebcamEnabled(getWebcamEnabled.result === true);
+
+      const getWebcamDevice = await serverAPI.callPluginMethod('get_webcam_device', {});
+      setWebcamDevice(getWebcamDevice.result as string || "");
+
+      const getWebcamPosition = await serverAPI.callPluginMethod('get_webcam_position', {});
+      const positionResult = getWebcamPosition.result as string;
+      const validPositions = ["top-left", "top-right", "bottom-left", "bottom-right"];
+      setWebcamPosition(validPositions.includes(positionResult) ? positionResult : "bottom-right");
+
+      const getWebcamSize = await serverAPI.callPluginMethod('get_webcam_size', {});
+      const sizeResult = getWebcamSize.result as string;
+      const validSizes = ["small", "medium", "large"];
+      setWebcamSize(validSizes.includes(sizeResult) ? sizeResult : "medium");
     } finally {
       setIsLoading(false);
     }
@@ -361,6 +400,18 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
   const getMicSources = async () => {
     const parsedMicSources = await logic.getParsedMicSources();
     setMicSourcesList(parsedMicSources);
+  };
+
+  const getWebcamDevices = async () => {
+    const response = await serverAPI.callPluginMethod('get_webcam_devices', {});
+    try {
+      const parsed = JSON.parse(response.result as string);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        setWebcamDeviceList(parsed);
+      }
+    } catch {
+      // Keep existing list on parse failure
+    }
   };
 
   const getStreamButtonText = (): string => {
@@ -753,6 +804,98 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
                 Select the Microphone Source
               </div>
             </PanelSectionRow>
+          </>
+        )}
+      </PanelSection>
+
+      <PanelSection title="Webcam Overlay">
+        <PanelSectionRow>
+          <ToggleField
+            label="Enable Webcam"
+            checked={webcamEnabled}
+            disabled={isStreaming}
+            onChange={(e) => {
+              setWebcamEnabled(e);
+              serverAPI.callPluginMethod('set_webcam_enabled', { enabled: e });
+            }}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            Composite your webcam into a corner of the stream (picture-in-picture)
+          </div>
+        </PanelSectionRow>
+
+        {webcamEnabled && (
+          <>
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={webcamDeviceList}
+                selectedOption={webcamDeviceList.find(d => d.data === webcamDevice) || webcamDeviceList[0]}
+                strDefaultLabel={webcamDeviceList.find(d => d.data === webcamDevice)?.label || "Auto (first detected)"}
+                disabled={isStreaming}
+                onMenuWillOpen={async (showMenu: () => void) => {
+                  await getWebcamDevices();
+                  showMenu();
+                }}
+                onChange={(newDevice) => {
+                  const value = newDevice.data as string;
+                  setWebcamDevice(value);
+                  serverAPI.callPluginMethod('set_webcam_device', { device: value });
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <div style={{ fontSize: '12px', color: '#888' }}>
+                Select the webcam capture device
+              </div>
+            </PanelSectionRow>
+
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={WEBCAM_POSITION_OPTIONS}
+                selectedOption={getSelectedOption(WEBCAM_POSITION_OPTIONS, webcamPosition)}
+                strDefaultLabel={getSelectedOption(WEBCAM_POSITION_OPTIONS, webcamPosition).label as string}
+                disabled={isStreaming}
+                onChange={(option) => {
+                  const value = option.data as string;
+                  setWebcamPosition(value);
+                  serverAPI.callPluginMethod('set_webcam_position', { position: value });
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <div style={{ fontSize: '12px', color: '#888' }}>
+                Corner to place the webcam overlay
+              </div>
+            </PanelSectionRow>
+
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={WEBCAM_SIZE_OPTIONS}
+                selectedOption={getSelectedOption(WEBCAM_SIZE_OPTIONS, webcamSize)}
+                strDefaultLabel={getSelectedOption(WEBCAM_SIZE_OPTIONS, webcamSize).label as string}
+                disabled={isStreaming}
+                onChange={(option) => {
+                  const value = option.data as string;
+                  setWebcamSize(value);
+                  serverAPI.callPluginMethod('set_webcam_size', { size: value });
+                }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <div style={{ fontSize: '12px', color: '#888' }}>
+                Overlay size (relative to stream width)
+              </div>
+            </PanelSectionRow>
+
+            {isStreaming && (
+              <PanelSectionRow>
+                <div style={{ fontSize: '12px', color: '#888' }}>
+                  Stop the stream to change webcam settings
+                </div>
+              </PanelSectionRow>
+            )}
           </>
         )}
       </PanelSection>

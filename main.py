@@ -299,6 +299,94 @@ def detect_display_resolution():
     return {"width": 1280, "height": 800, "display": "default"}
 
 
+# Webcam overlay size as a fraction of the output width (16:9 overlay).
+WEBCAM_SIZE_FRACTIONS = {
+    "small": 0.18,
+    "medium": 0.25,
+    "large": 0.33,
+}
+
+WEBCAM_POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right")
+
+
+def _even(n):
+    """Round to nearest even int (required by many YUV formats / encoders)."""
+    n = int(round(n))
+    return n - (n % 2)
+
+
+def list_webcam_devices():
+    """Enumerate v4l2 video-capture devices.
+
+    Prefers `gst-device-monitor-1.0 Video/Source` (reports true capture nodes with
+    friendly names); falls back to scanning /dev/video* + /sys names.
+    Returns a list of {"path": "/dev/videoN", "name": "..."}.
+    """
+    devices = []
+    seen = set()
+    try:
+        env = _streaming_env()
+        result = subprocess.run(
+            ["gst-device-monitor-1.0", "Video/Source"],
+            env=env, capture_output=True, text=True, timeout=8,
+        )
+        current_name = ""
+        for raw in result.stdout.splitlines():
+            line = raw.strip()
+            if line.startswith("Device found:"):
+                current_name = ""
+            elif line.startswith("name  :") or line.startswith("name :"):
+                current_name = line.split(":", 1)[1].strip()
+            elif "device.path" in line and "=" in line:
+                path = line.split("=", 1)[1].strip()
+                if path.startswith("/dev/video") and path not in seen:
+                    seen.add(path)
+                    devices.append({"path": path, "name": current_name or path})
+    except Exception as e:
+        logger.debug(f"gst-device-monitor webcam enumeration failed: {e}")
+
+    if not devices:
+        # Fallback: scan sysfs for capture-capable nodes.
+        try:
+            import glob as _glob
+            for node in sorted(_glob.glob("/dev/video*")):
+                dev_name = os.path.basename(node)
+                sys_name_path = f"/sys/class/video4linux/{dev_name}/name"
+                friendly = dev_name
+                try:
+                    with open(sys_name_path) as f:
+                        friendly = f.read().strip() or dev_name
+                except Exception:
+                    pass
+                if node not in seen:
+                    seen.add(node)
+                    devices.append({"path": node, "name": friendly})
+        except Exception as e:
+            logger.debug(f"sysfs webcam enumeration failed: {e}")
+
+    return devices
+
+
+def compute_webcam_overlay(out_width, out_height, size, position):
+    """Return (xpos, ypos, width, height) for the webcam overlay in output-pixel coords."""
+    frac = WEBCAM_SIZE_FRACTIONS.get(size, WEBCAM_SIZE_FRACTIONS["medium"])
+    ow = _even(out_width * frac)
+    oh = _even(ow * 9 / 16)
+    margin = _even(out_width * 0.025)
+    if position not in WEBCAM_POSITIONS:
+        position = "bottom-right"
+    right = _even(out_width - ow - margin)
+    bottom = _even(out_height - oh - margin)
+    coords = {
+        "top-left": (margin, margin),
+        "top-right": (right, margin),
+        "bottom-left": (margin, bottom),
+        "bottom-right": (right, bottom),
+    }
+    xpos, ypos = coords[position]
+    return max(0, xpos), max(0, ypos), ow, oh
+
+
 class Plugin:
     _streaming_process = None
     _platform: str = "twitch"  # twitch, youtube, kick, facebook, custom
@@ -321,6 +409,11 @@ class Plugin:
     _framerate: int = 60
     _keyframeInterval: int = 0  # 0 = use encoder default (typically 30), otherwise specific value
     _bframes: int = 0  # 0 = use encoder default, otherwise specific value (0-3)
+    _webcamEnabled: bool = False
+    _webcamDevice: str = ""  # v4l2 device path (e.g. /dev/video0); "" = auto-select first capture device
+    _webcamPosition: str = "bottom-right"  # top-left, top-right, bottom-left, bottom-right
+    _webcamSize: str = "medium"  # small, medium, large (fraction of output width)
+    _webcamFramerate: int = 30  # webcam capture/composite framerate
     _micEnabled: bool = False
     _micGain: float = 13.0
     _noiseReductionPercent: int = 50
@@ -482,6 +575,53 @@ class Plugin:
 
             await asyncio.sleep(2)
 
+    def _build_webcam_pipeline(self, out_w, out_h, fps):
+        """Build the webcam capture branch + compositor pad properties for PiP.
+
+        Returns {"padprops": str, "branch": str, "device": str} or None when the
+        webcam is disabled, no device is available, or required elements are missing.
+        """
+        if not self._webcamEnabled:
+            return None
+
+        if not _gst_has_element("compositor"):
+            logger.warning("Webcam overlay requested but 'compositor' element unavailable; streaming without webcam")
+            return None
+        if not _gst_has_element("v4l2src"):
+            logger.warning("Webcam overlay requested but 'v4l2src' element unavailable; streaming without webcam")
+            return None
+
+        device = self._webcamDevice
+        if not device:
+            available = list_webcam_devices()
+            if available:
+                device = available[0]["path"]
+        if not device or not os.path.exists(device):
+            logger.warning(f"Webcam overlay requested but no capture device found (configured='{self._webcamDevice}'); streaming without webcam")
+            return None
+
+        xpos, ypos, ow, oh = compute_webcam_overlay(out_w, out_h, self._webcamSize, self._webcamPosition)
+        wfps = max(1, min(int(self._webcamFramerate or 30), int(fps)))
+
+        logger.info(
+            f"[stream:{self._stream_session_id}] webcam overlay device={device} "
+            f"pos={self._webcamPosition} size={self._webcamSize} "
+            f"rect={ow}x{oh}+{xpos}+{ypos} fps={wfps}"
+        )
+
+        padprops = (
+            f"sink_1::xpos={xpos} sink_1::ypos={ypos} "
+            f"sink_1::width={ow} sink_1::height={oh} sink_1::zorder=1"
+        )
+        # Leaky queue so a slow/misbehaving webcam can't stall the compositor.
+        branch = (
+            f"v4l2src device={device} do-timestamp=true ! decodebin ! "
+            f"videoconvert ! videoscale ! videorate ! "
+            f"video/x-raw,width={ow},height={oh},framerate={wfps}/1 ! "
+            f"queue max-size-buffers=8 leaky=downstream ! comp.sink_1"
+        )
+        return {"padprops": padprops, "branch": branch, "device": device}
+
     async def start_streaming(self):
         """Start the RTMP streaming process"""
         try:
@@ -614,34 +754,53 @@ class Plugin:
             if capture_backend == "ximagesrc":
                 video_source = "ximagesrc use-damage=0 show-pointer=false do-timestamp=true"
 
+            # Shared encode -> mux -> RTMP sink tail.
+            sink_chain = (
+                f"{encoder} {encoder_opts} ! "
+                f"h264parse config-interval=1 ! "
+                f"queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
+                f"{'h264timestamper ! ' if _gst_has_element('h264timestamper') else ''}"
+                f"flvmux name=mux streamable=true "
+                f"{'enforce-increasing-timestamps=true ' if _gst_element_has_property('flvmux', 'enforce-increasing-timestamps') else ''}"
+                f"{'skip-backwards-streams=true ' if _gst_element_has_property('flvmux', 'skip-backwards-streams') else ''}"
+                f"! rtmpsink location=\"{rtmp_full_url}\" sync=false async=false"
+            )
+
+            # Game capture producing raw frames at the target output resolution/framerate.
             if scale_caps:
-                video_pipeline = (
+                game_segment = (
                     f"{video_source} ! "
-                    f"videoconvert ! videoscale ! videorate ! {scale_caps},framerate={effective_fps}/1 ! "
-                    f"queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
-                    f"{encoder} {encoder_opts} ! "
-                    f"h264parse config-interval=1 ! "
-                    f"queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
-                    f"{'h264timestamper ! ' if _gst_has_element('h264timestamper') else ''}"
-                    f"flvmux name=mux streamable=true "
-                    f"{'enforce-increasing-timestamps=true ' if _gst_element_has_property('flvmux', 'enforce-increasing-timestamps') else ''}"
-                    f"{'skip-backwards-streams=true ' if _gst_element_has_property('flvmux', 'skip-backwards-streams') else ''}"
-                    f"! rtmpsink location=\"{rtmp_full_url}\" sync=false async=false"
+                    f"videoconvert ! videoscale ! videorate ! {scale_caps},framerate={effective_fps}/1"
                 )
             else:
-                video_pipeline = (
+                game_segment = (
                     f"{video_source} ! "
-                    f"videoconvert ! videorate ! {framerate_caps} ! "
-                    f"queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
-                    f"{encoder} {encoder_opts} ! "
-                    f"h264parse config-interval=1 ! "
-                    f"queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
-                    f"{'h264timestamper ! ' if _gst_has_element('h264timestamper') else ''}"
-                    f"flvmux name=mux streamable=true "
-                    f"{'enforce-increasing-timestamps=true ' if _gst_element_has_property('flvmux', 'enforce-increasing-timestamps') else ''}"
-                    f"{'skip-backwards-streams=true ' if _gst_element_has_property('flvmux', 'skip-backwards-streams') else ''}"
-                    f"! rtmpsink location=\"{rtmp_full_url}\" sync=false async=false"
+                    f"videoconvert ! videorate ! {framerate_caps}"
                 )
+
+            game_queue = "queue max-size-buffers=120 max-size-bytes=0 max-size-time=0"
+
+            # Resolve the output resolution so we can position the webcam overlay.
+            if scale_caps:
+                _preset = RESOLUTION_PRESETS.get(self._resolution, RESOLUTION_PRESETS["720p"])
+                out_w, out_h = _preset["width"], _preset["height"]
+            else:
+                _res = detect_display_resolution()
+                out_w, out_h = _res["width"], _res["height"]
+
+            webcam = Plugin._build_webcam_pipeline(self, out_w, out_h, effective_fps)
+
+            if webcam:
+                # Picture-in-picture: composite the webcam over the game feed.
+                video_pipeline = (
+                    f"compositor name=comp background=black {webcam['padprops']} ! "
+                    f"video/x-raw,framerate={effective_fps}/1 ! videoconvert ! "
+                    f"{game_queue} ! {sink_chain} "
+                    f"{game_segment} ! {game_queue} ! comp.sink_0 "
+                    f"{webcam['branch']}"
+                )
+            else:
+                video_pipeline = f"{game_segment} ! {game_queue} ! {sink_chain}"
 
             cmd = f"{start_command} {video_pipeline}"
 
@@ -1087,6 +1246,46 @@ class Plugin:
         self._bframes = int(bframes)
         await Plugin.saveConfig(self)
 
+    # Webcam / picture-in-picture overlay
+    async def is_webcam_enabled(self):
+        return self._webcamEnabled
+
+    async def set_webcam_enabled(self, enabled: bool):
+        logger.debug(f"Setting webcam enabled: {enabled}")
+        self._webcamEnabled = bool(enabled)
+        await Plugin.saveConfig(self)
+
+    async def get_webcam_devices(self):
+        """Return JSON list of available webcams as [{data: path, label: name}]."""
+        devices = list_webcam_devices()
+        options = [{"data": "", "label": "Auto (first detected)"}]
+        for dev in devices:
+            options.append({"data": dev["path"], "label": dev["name"]})
+        return json.dumps(options)
+
+    async def get_webcam_device(self):
+        return self._webcamDevice
+
+    async def set_webcam_device(self, device: str):
+        self._webcamDevice = device or ""
+        await Plugin.saveConfig(self)
+
+    async def get_webcam_position(self):
+        return self._webcamPosition
+
+    async def set_webcam_position(self, position: str):
+        if position in WEBCAM_POSITIONS:
+            self._webcamPosition = position
+            await Plugin.saveConfig(self)
+
+    async def get_webcam_size(self):
+        return self._webcamSize
+
+    async def set_webcam_size(self, size: str):
+        if size in WEBCAM_SIZE_FRACTIONS:
+            self._webcamSize = size
+            await Plugin.saveConfig(self)
+
     # Config management
     async def loadConfig(self):
         logger.debug("Loading settings")
@@ -1105,6 +1304,11 @@ class Plugin:
         self._micEnabled = self._settings.getSetting("mic_enabled", False)
         self._micGain = self._settings.getSetting("mic_gain", 13.0)
         self._noiseReductionPercent = self._settings.getSetting("noise_reduction_percent", 50)
+        self._webcamEnabled = self._settings.getSetting("webcam_enabled", False)
+        self._webcamDevice = self._settings.getSetting("webcam_device", "")
+        self._webcamPosition = self._settings.getSetting("webcam_position", "bottom-right")
+        self._webcamSize = self._settings.getSetting("webcam_size", "medium")
+        self._webcamFramerate = self._settings.getSetting("webcam_framerate", 30)
 
         await Plugin.saveConfig(self)
         return
@@ -1122,6 +1326,11 @@ class Plugin:
         self._settings.setSetting("mic_enabled", self._micEnabled)
         self._settings.setSetting("mic_gain", self._micGain)
         self._settings.setSetting("noise_reduction_percent", self._noiseReductionPercent)
+        self._settings.setSetting("webcam_enabled", self._webcamEnabled)
+        self._settings.setSetting("webcam_device", self._webcamDevice)
+        self._settings.setSetting("webcam_position", self._webcamPosition)
+        self._settings.setSetting("webcam_size", self._webcamSize)
+        self._settings.setSetting("webcam_framerate", self._webcamFramerate)
         return
 
     async def _main(self):
