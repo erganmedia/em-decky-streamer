@@ -314,7 +314,7 @@ class Plugin:
         return ""
     _rtmpUrl: str = ""
     _customRtmpUrl: str = ""
-    _streamKey: str = ""
+    _streamKeys: dict = {}  # per-platform stream keys: {platform: key}
     _videoBitrate: int = 4500  # kbps - good for 720p60
     _audioBitrate: int = 160  # kbps
     _resolution: str = "720p"  # 720p, 1080p
@@ -498,8 +498,9 @@ class Plugin:
                 return False
 
             # Check for valid RTMP URL based on platform
-            effective_url = build_rtmp_url(self._platform, self._customRtmpUrl, self._streamKey)
-            if not effective_url or not self._streamKey:
+            current_key = Plugin._current_stream_key(self)
+            effective_url = build_rtmp_url(self._platform, self._customRtmpUrl, current_key)
+            if not effective_url or not current_key:
                 logger.error("No RTMP URL or stream key configured")
                 return False
 
@@ -532,7 +533,7 @@ class Plugin:
             logger.info(f"Using DISPLAY={display_to_use}")
 
             # Build the full RTMP URL
-            rtmp_full_url = build_rtmp_url(self._platform, self._customRtmpUrl, self._streamKey)
+            rtmp_full_url = build_rtmp_url(self._platform, self._customRtmpUrl, current_key)
             self._stream_session_id = str(int(time.time()))
             safe_url = _sanitize_rtmp_url(rtmp_full_url)
             safe_custom = _sanitize_rtmp_url(self._customRtmpUrl)
@@ -545,7 +546,7 @@ class Plugin:
                 "keyframe_interval": self._keyframeInterval,
                 "bframes": self._bframes,
                 "mic_enabled": self._micEnabled,
-                "stream_key_len": len(self._streamKey or ""),
+                "stream_key_len": len(current_key or ""),
                 "custom_url": safe_custom,
                 "effective_url": safe_url,
             }
@@ -1030,15 +1031,74 @@ class Plugin:
         self._customRtmpUrl = rtmp_url
         await Plugin.saveConfig(self)
 
-    async def get_stream_key(self):
-        # Return masked version for security
-        if self._streamKey:
-            return "*" * 8
-        return ""
+    def _current_stream_key(self):
+        """Return the stream key stored for the currently selected platform."""
+        return self._streamKeys.get(self._platform, "")
+
+    async def get_stream_key(self, reveal: bool = False):
+        """Return the current platform's key. Masked unless reveal=True."""
+        key = self._streamKeys.get(self._platform, "")
+        if reveal:
+            return key
+        return "*" * 8 if key else ""
 
     async def set_stream_key(self, stream_key: str):
-        self._streamKey = stream_key
+        self._streamKeys[self._platform] = stream_key
         await Plugin.saveConfig(self)
+
+    async def import_keys_from_file(self):
+        """Import per-platform stream keys from a user-editable JSON file.
+
+        File: <DECKY_PLUGIN_RUNTIME_DIR>/stream_keys.json
+        Accepts either a flat object {"twitch": "...", ...} or a wrapper
+        {"stream_keys": {...}, "custom_rtmp_url": "..."}.
+        """
+        data_dir = decky_plugin.DECKY_PLUGIN_RUNTIME_DIR
+        path = os.path.join(data_dir, "stream_keys.json")
+        result = {"ok": False, "imported": [], "message": "", "path": path}
+
+        if not os.path.exists(path):
+            result["message"] = f"No file found. Create {path} with your keys."
+            return json.dumps(result)
+        try:
+            with open(path) as f:
+                payload = json.load(f)
+        except Exception as e:
+            result["message"] = f"Could not read/parse file: {e}"
+            return json.dumps(result)
+
+        if not isinstance(payload, dict):
+            result["message"] = "File must be a JSON object of platform -> key."
+            return json.dumps(result)
+
+        keys = payload.get("stream_keys", payload)
+        if not isinstance(keys, dict):
+            result["message"] = "'stream_keys' must be a JSON object of platform -> key."
+            return json.dumps(result)
+
+        valid_platforms = set(PLATFORM_URLS.keys())
+        imported = []
+        for platform, key in keys.items():
+            if platform in valid_platforms and isinstance(key, str) and key.strip():
+                self._streamKeys[platform] = key.strip()
+                imported.append(platform)
+
+        custom_url = payload.get("custom_rtmp_url")
+        custom_set = isinstance(custom_url, str) and bool(custom_url.strip())
+        if custom_set:
+            self._customRtmpUrl = custom_url.strip()
+
+        if imported or custom_set:
+            await Plugin.saveConfig(self)
+            result["ok"] = True
+            result["imported"] = imported
+            result["message"] = (
+                f"Imported keys for: {', '.join(imported)}" if imported
+                else "Imported custom RTMP URL"
+            )
+        else:
+            result["message"] = "No valid platform keys found in file."
+        return json.dumps(result)
 
     async def get_video_bitrate(self):
         return self._videoBitrate
@@ -1095,7 +1155,17 @@ class Plugin:
 
         self._platform = self._settings.getSetting("platform", "twitch")
         self._customRtmpUrl = self._settings.getSetting("custom_rtmp_url", "")
-        self._streamKey = self._settings.getSetting("stream_key", "")
+        # Per-platform keys; migrate legacy single "stream_key" to the saved platform.
+        stream_keys = self._settings.getSetting("stream_keys", None)
+        if not isinstance(stream_keys, dict):
+            stream_keys = {}
+            legacy_key = self._settings.getSetting("stream_key", "")
+            if legacy_key:
+                stream_keys[self._platform] = legacy_key
+                logger.info(f"Migrated legacy stream key to platform '{self._platform}'")
+        self._streamKeys = dict(stream_keys)
+        # Drop the legacy flat key so it is not left behind in plaintext.
+        self._settings.settings.pop("stream_key", None)
         self._videoBitrate = self._settings.getSetting("video_bitrate", 4500)
         self._audioBitrate = self._settings.getSetting("audio_bitrate", 160)
         self._resolution = self._settings.getSetting("resolution", "720p")
@@ -1112,7 +1182,7 @@ class Plugin:
     async def saveConfig(self):
         self._settings.setSetting("platform", self._platform)
         self._settings.setSetting("custom_rtmp_url", self._customRtmpUrl)
-        self._settings.setSetting("stream_key", self._streamKey)
+        self._settings.setSetting("stream_keys", self._streamKeys)
         self._settings.setSetting("video_bitrate", self._videoBitrate)
         self._settings.setSetting("audio_bitrate", self._audioBitrate)
         self._settings.setSetting("resolution", self._resolution)
