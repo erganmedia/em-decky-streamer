@@ -84,7 +84,39 @@ make it              # build + deploy + restart Decky
 | `make zip-full` | ZIP **with bundled GStreamer** (recommended) |
 | `make build` | Build frontend + backend libraries |
 | `make it` | Build, rsync to the Deck, restart Decky |
+| `make publish` | Build locally and upload to your Yolla bucket |
+| `make install-deck-updater` | Install the on-device auto-updater on the Deck |
 | `make uninstall-plugin` | Remove the plugin from the Deck |
+
+### Publish + auto-update (build locally → Yolla bucket → Deck self-updates)
+
+No CI needed: build on your machine (where Docker + GStreamer live), upload the artifact to
+a **public [Yolla](https://github.com/erganmedia/yolla) bucket**, and let the Deck pull it.
+
+```mermaid
+flowchart LR
+  dev["make publish (local build)"] --> bucket["Yolla public bucket<br/>zip + version.json"]
+  bucket --> deck["Deck updater (timer)<br/>installs + restarts Decky"]
+```
+
+**One-time setup**
+
+1. In the Yolla dashboard, create a **public** bucket (e.g. `em-decky-streamer`) and mint a
+   **write-scoped** key. Note the public URL `https://em-decky-streamer.storage.<your-domain>`.
+2. Fill the `YOLLA_*` values in `.env` (scaffolded by `make init`):
+   ```
+   YOLLA_API=https://yolla.<your-domain>
+   YOLLA_BUCKET=em-decky-streamer
+   YOLLA_KEY=<bucket key id>
+   YOLLA_SECRET=<bucket key secret>
+   YOLLA_PUBLIC_URL=https://em-decky-streamer.storage.<your-domain>
+   ```
+3. Install the on-device updater once: `make install-deck-updater`. It drops a systemd
+   user timer that checks the bucket ~2 min after boot and every 30 min, and — when the
+   published commit changes — downloads the zip, installs it, and restarts Decky.
+   For unattended restarts, add the passwordless-sudo rule the installer prints.
+
+**Every release after that:** just `make publish`. The Deck picks it up on its next check.
 
 ---
 

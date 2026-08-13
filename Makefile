@@ -18,6 +18,7 @@ env: ## Create default .env file
 	@echo -e '# Makefile tools\nDECK_USER=deck\nDECK_HOST=\nDECK_PORT=22\nDECK_HOME=/home/deck\nDECK_KEY=~/.ssh/id_rsa' >> .env
 	@echo -n "PLUGIN_FOLDER=" >> .env
 	@jq -r .name package.json >> .env
+	@echo -e '\n# Yolla publish target (public bucket)\nYOLLA_API=\nYOLLA_BUCKET=em-decky-streamer\nYOLLA_KEY=\nYOLLA_SECRET=\nYOLLA_PUBLIC_URL=' >> .env
 
 init: ## Initialize project
 	@$(MAKE) env
@@ -80,6 +81,12 @@ deploy: ## Deploy code to steamdeck and restart Decky
 
 it: ## Build all code, deploy it to steamdeck, restart Decky
 	@$(MAKE) build deploy
+
+install-deck-updater: ## Install the on-device auto-updater (systemd user timer) on the steamdeck
+	@bash scripts/install-deck-updater.sh
+
+publish: ## Build locally and upload the zip + manifest to the Yolla bucket
+	@bash scripts/publish.sh
 
 cleanup: ## Delete all generated files and folders
 	@echo "+ $@"

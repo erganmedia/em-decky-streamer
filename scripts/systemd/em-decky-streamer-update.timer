@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic EM Decky Streamer update check
+
+[Timer]
+# Shortly after boot, then every 30 minutes while the Deck is on.
+OnBootSec=2min
+OnUnitActiveSec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
