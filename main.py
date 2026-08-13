@@ -387,6 +387,39 @@ def compute_webcam_overlay(out_width, out_height, size, position):
     return max(0, xpos), max(0, ypos), ow, oh
 
 
+# Scene card presets: id -> default full-screen text.
+SCENE_CARDS = {
+    "brb": "Be Right Back",
+    "starting": "Starting Soon",
+    "ending": "Thanks for Watching",
+}
+
+# Overlay font size as a fraction of output height.
+_OVERLAY_FONT_FRACTIONS = {"small": 0.035, "medium": 0.05, "large": 0.075}
+
+
+def _gst_quote(text):
+    """Quote arbitrary text for a shell(single) -> gst-launch(double) command.
+
+    Strips characters that would break either quoting layer, then wraps as
+    '"..."' so the double quotes survive to gst-launch as one property value.
+    """
+    for c in ('"', "'", "\\", "`", "$"):
+        text = text.replace(c, "")
+    return f"'\"{text}\"'"
+
+
+def _overlay_alignment(position):
+    """Map a corner position to (valignment, halignment) for text/clock overlays."""
+    va = "top" if position.startswith("top") else "bottom"
+    ha = "left" if position.endswith("left") else "right"
+    return va, ha
+
+
+def _overlay_font_px(size, out_height):
+    return max(18, int(out_height * _OVERLAY_FONT_FRACTIONS.get(size, 0.05)))
+
+
 class Plugin:
     _streaming_process = None
     _platform: str = "twitch"  # twitch, youtube, kick, facebook, custom
@@ -414,6 +447,22 @@ class Plugin:
     _webcamPosition: str = "bottom-right"  # top-left, top-right, bottom-left, bottom-right
     _webcamSize: str = "medium"  # small, medium, large (fraction of output width)
     _webcamFramerate: int = 30  # webcam capture/composite framerate
+    # Text/timer/logo overlays
+    _overlayTextEnabled: bool = False
+    _overlayText: str = ""
+    _overlayTextPosition: str = "top-left"  # top-left, top-right, bottom-left, bottom-right
+    _overlayTextSize: str = "medium"  # small, medium, large
+    _overlayTimerEnabled: bool = False
+    _overlayTimerMode: str = "elapsed"  # elapsed | clock
+    _overlayTimerPosition: str = "top-right"
+    _overlayLogoEnabled: bool = False
+    _overlayLogoPosition: str = "bottom-left"
+    # Local recording while streaming
+    _recordEnabled: bool = False
+    _recordFilePath: str = ""  # populated when a recording is active
+    # Scene cards (BRB / Starting Soon / Ending / custom)
+    _sceneCardActive: str = ""  # "" = off; else brb|starting|ending|custom
+    _sceneCardCustomText: str = ""
     _micEnabled: bool = False
     _micGain: float = 13.0
     _noiseReductionPercent: int = 50
@@ -622,6 +671,60 @@ class Plugin:
         )
         return {"padprops": padprops, "branch": branch, "device": device}
 
+    def _build_overlay_chain(self, out_w, out_h):
+        """Return a ' ! '-joined chain of text/timer/logo overlay elements, or ''.
+
+        Applied to the final composited frame (after webcam PiP), before encode.
+        Each element is guarded by availability so a missing plugin degrades to a
+        no-op instead of failing the whole stream.
+        """
+        parts = []
+        if self._overlayTextEnabled and self._overlayText.strip() and _gst_has_element("textoverlay"):
+            va, ha = _overlay_alignment(self._overlayTextPosition)
+            px = _overlay_font_px(self._overlayTextSize, out_h)
+            parts.append(
+                f"textoverlay text={_gst_quote(self._overlayText.strip())} "
+                f"font-desc='Sans Bold {px}' valignment={va} halignment={ha} "
+                f"color=0xFFFFFFFF shaded-background=true"
+            )
+        if self._overlayTimerEnabled:
+            va, ha = _overlay_alignment(self._overlayTimerPosition)
+            px = _overlay_font_px("small", out_h)
+            if self._overlayTimerMode == "clock" and _gst_has_element("clockoverlay"):
+                parts.append(
+                    f"clockoverlay time-format='%H:%M' font-desc='Sans Bold {px}' "
+                    f"valignment={va} halignment={ha} shaded-background=true"
+                )
+            elif _gst_has_element("timeoverlay"):
+                parts.append(
+                    f"timeoverlay font-desc='Sans Bold {px}' "
+                    f"valignment={va} halignment={ha} shaded-background=true"
+                )
+        if self._overlayLogoEnabled and _gst_has_element("gdkpixbufoverlay"):
+            logo = os.path.join(decky_plugin.DECKY_PLUGIN_RUNTIME_DIR, "logo.png")
+            if os.path.exists(logo):
+                rx = 0 if self._overlayLogoPosition.endswith("left") else 1
+                ry = 0 if self._overlayLogoPosition.startswith("top") else 1
+                parts.append(f'gdkpixbufoverlay location="{logo}" relative-x={rx} relative-y={ry}')
+            else:
+                logger.warning(f"Logo overlay enabled but {logo} not found; skipping")
+        return " ! ".join(parts)
+
+    def _active_scene_card_text(self):
+        """Return the full-screen text for the active scene card, or None if off."""
+        card = self._sceneCardActive
+        if not card:
+            return None
+        if card == "custom":
+            return self._sceneCardCustomText.strip() or SCENE_CARDS["brb"]
+        return SCENE_CARDS.get(card)
+
+    def _recording_dir(self):
+        base = os.path.join(decky_plugin.DECKY_USER_HOME, "Videos")
+        if os.path.isdir(base):
+            return os.path.join(base, "em-decky-streamer")
+        return os.path.join(decky_plugin.DECKY_PLUGIN_RUNTIME_DIR, "recordings")
+
     async def start_streaming(self):
         """Start the RTMP streaming process"""
         try:
@@ -755,33 +858,7 @@ class Plugin:
             if capture_backend == "ximagesrc":
                 video_source = "ximagesrc use-damage=0 show-pointer=false do-timestamp=true"
 
-            # Shared encode -> mux -> RTMP sink tail.
-            sink_chain = (
-                f"{encoder} {encoder_opts} ! "
-                f"h264parse config-interval=1 ! "
-                f"queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
-                f"{'h264timestamper ! ' if _gst_has_element('h264timestamper') else ''}"
-                f"flvmux name=mux streamable=true "
-                f"{'enforce-increasing-timestamps=true ' if _gst_element_has_property('flvmux', 'enforce-increasing-timestamps') else ''}"
-                f"{'skip-backwards-streams=true ' if _gst_element_has_property('flvmux', 'skip-backwards-streams') else ''}"
-                f"! rtmpsink location=\"{rtmp_full_url}\" sync=false async=false"
-            )
-
-            # Game capture producing raw frames at the target output resolution/framerate.
-            if scale_caps:
-                game_segment = (
-                    f"{video_source} ! "
-                    f"videoconvert ! videoscale ! videorate ! {scale_caps},framerate={effective_fps}/1"
-                )
-            else:
-                game_segment = (
-                    f"{video_source} ! "
-                    f"videoconvert ! videorate ! {framerate_caps}"
-                )
-
-            game_queue = "queue max-size-buffers=120 max-size-bytes=0 max-size-time=0"
-
-            # Resolve the output resolution so we can position the webcam overlay.
+            # Determine output resolution (for overlay/webcam geometry and scene-card caps).
             if scale_caps:
                 _preset = RESOLUTION_PRESETS.get(self._resolution, RESOLUTION_PRESETS["720p"])
                 out_w, out_h = _preset["width"], _preset["height"]
@@ -789,19 +866,86 @@ class Plugin:
                 _res = detect_display_resolution()
                 out_w, out_h = _res["width"], _res["height"]
 
+            # Optional local recording (MKV, resilient to abrupt stop). Shares the single
+            # hardware encode via a tee; audio is teed too (in the audio section below).
+            self._recordFilePath = ""
+            recording_path = ""
+            if self._recordEnabled:
+                recdir = Plugin._recording_dir(self)
+                try:
+                    os.makedirs(recdir, exist_ok=True)
+                    recording_path = os.path.join(recdir, f"em-stream-{self._stream_session_id}.mkv")
+                    self._recordFilePath = recording_path
+                    logger.info(f"[stream:{self._stream_session_id}] recording to {recording_path}")
+                except Exception as rec_err:
+                    logger.warning(f"Could not prepare recording dir {recdir}: {rec_err}")
+                    recording_path = ""
+
+            ts_elem = "h264timestamper ! " if _gst_has_element("h264timestamper") else ""
+            flv = (
+                f"flvmux name=mux streamable=true "
+                f"{'enforce-increasing-timestamps=true ' if _gst_element_has_property('flvmux', 'enforce-increasing-timestamps') else ''}"
+                f"{'skip-backwards-streams=true ' if _gst_element_has_property('flvmux', 'skip-backwards-streams') else ''}"
+                f"! rtmpsink location=\"{rtmp_full_url}\" sync=false async=false"
+            )
+            if recording_path:
+                # Tee encoded H264: one branch to RTMP, one to the recording muxer.
+                sink_chain = (
+                    f"{encoder} {encoder_opts} ! h264parse config-interval=1 ! tee name=vtee "
+                    f"vtee. ! queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! {ts_elem}{flv} "
+                    f"vtee. ! queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
+                    f"matroskamux name=recmux ! filesink location=\"{recording_path}\" sync=false"
+                )
+            else:
+                sink_chain = (
+                    f"{encoder} {encoder_opts} ! h264parse config-interval=1 ! "
+                    f"queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! {ts_elem}{flv}"
+                )
+
+            game_queue = "queue max-size-buffers=120 max-size-bytes=0 max-size-time=0"
+
+            # Source: normal game capture, or a full-screen scene card when active.
+            scene_text = Plugin._active_scene_card_text(self)
+            if scene_text is not None:
+                card_caps = (
+                    f"{scale_caps},framerate={effective_fps}/1" if scale_caps
+                    else f"video/x-raw,width={out_w},height={out_h},framerate={effective_fps}/1"
+                )
+                card_px = max(24, int(out_h * 0.09))
+                source_segment = (
+                    f"videotestsrc is-live=true pattern=solid-color foreground-color=0xFF101418 ! "
+                    f"videoconvert ! {card_caps} ! "
+                    f"textoverlay text={_gst_quote(scene_text)} font-desc='Sans Bold {card_px}' "
+                    f"valignment=center halignment=center color=0xFFFFFFFF"
+                )
+                logger.info(f"[stream:{self._stream_session_id}] scene card active: {self._sceneCardActive}")
+            elif scale_caps:
+                source_segment = (
+                    f"{video_source} ! "
+                    f"videoconvert ! videoscale ! videorate ! {scale_caps},framerate={effective_fps}/1"
+                )
+            else:
+                source_segment = (
+                    f"{video_source} ! videoconvert ! videorate ! {framerate_caps}"
+                )
+
+            # Text/timer/logo overlays applied to the final composited frame.
+            overlay_chain = Plugin._build_overlay_chain(self, out_w, out_h)
+            overlay_seg = f"{overlay_chain} ! " if overlay_chain else ""
+
             webcam = Plugin._build_webcam_pipeline(self, out_w, out_h, effective_fps)
 
             if webcam:
-                # Picture-in-picture: composite the webcam over the game feed.
+                # Picture-in-picture: composite the webcam over the source feed, then overlays.
                 video_pipeline = (
                     f"compositor name=comp background=black {webcam['padprops']} ! "
                     f"video/x-raw,framerate={effective_fps}/1 ! videoconvert ! "
-                    f"{game_queue} ! {sink_chain} "
-                    f"{game_segment} ! {game_queue} ! comp.sink_0 "
+                    f"{overlay_seg}{game_queue} ! {sink_chain} "
+                    f"{source_segment} ! {game_queue} ! comp.sink_0 "
                     f"{webcam['branch']}"
                 )
             else:
-                video_pipeline = f"{game_segment} ! {game_queue} ! {sink_chain}"
+                video_pipeline = f"{source_segment} ! {overlay_seg}{game_queue} ! {sink_chain}"
 
             cmd = f"{start_command} {video_pipeline}"
 
@@ -820,15 +964,22 @@ class Plugin:
 
             await Plugin.create_decky_pa_sink(self)
 
-            # Audio pipeline - AAC encoded for RTMP
+            # Audio pipeline - AAC encoded for RTMP (teed to the recording muxer if recording).
             audio_bitrate_bps = self._audioBitrate * 1000
-            cmd = (
-                cmd
-                + f' pulsesrc device="{self._deckySinkModuleName}.monitor" ! '
-                + f'audio/x-raw,channels=2 ! audioconvert ! '
-                + f'avenc_aac bitrate={audio_bitrate_bps} ! '
-                + f'mux.'
+            audio_encoded = (
+                f' pulsesrc device="{self._deckySinkModuleName}.monitor" ! '
+                f'audio/x-raw,channels=2 ! audioconvert ! '
+                f'avenc_aac bitrate={audio_bitrate_bps} ! '
             )
+            if recording_path:
+                cmd = (
+                    cmd + audio_encoded
+                    + 'tee name=atee '
+                    + 'atee. ! queue ! mux. '
+                    + 'atee. ! queue ! recmux.'
+                )
+            else:
+                cmd = cmd + audio_encoded + 'mux.'
 
             # Start the streaming process (use plugin bin for LD_LIBRARY_PATH so bundled librtmp is found)
             # start_new_session=True so we can kill the whole process group on timeout (shell + gst-launch)
@@ -1377,6 +1528,103 @@ class Plugin:
             self._webcamSize = size
             await Plugin.saveConfig(self)
 
+    # Text / timer / logo overlays
+    async def get_overlay_settings(self):
+        return json.dumps({
+            "text_enabled": self._overlayTextEnabled,
+            "text": self._overlayText,
+            "text_position": self._overlayTextPosition,
+            "text_size": self._overlayTextSize,
+            "timer_enabled": self._overlayTimerEnabled,
+            "timer_mode": self._overlayTimerMode,
+            "timer_position": self._overlayTimerPosition,
+            "logo_enabled": self._overlayLogoEnabled,
+            "logo_position": self._overlayLogoPosition,
+            "logo_present": os.path.exists(os.path.join(decky_plugin.DECKY_PLUGIN_RUNTIME_DIR, "logo.png")),
+        })
+
+    async def set_overlay_text_enabled(self, enabled: bool):
+        self._overlayTextEnabled = bool(enabled)
+        await Plugin.saveConfig(self)
+
+    async def set_overlay_text(self, text: str):
+        self._overlayText = text or ""
+        await Plugin.saveConfig(self)
+
+    async def set_overlay_text_position(self, position: str):
+        if position in WEBCAM_POSITIONS:
+            self._overlayTextPosition = position
+            await Plugin.saveConfig(self)
+
+    async def set_overlay_text_size(self, size: str):
+        if size in _OVERLAY_FONT_FRACTIONS:
+            self._overlayTextSize = size
+            await Plugin.saveConfig(self)
+
+    async def set_overlay_timer_enabled(self, enabled: bool):
+        self._overlayTimerEnabled = bool(enabled)
+        await Plugin.saveConfig(self)
+
+    async def set_overlay_timer_mode(self, mode: str):
+        if mode in ("elapsed", "clock"):
+            self._overlayTimerMode = mode
+            await Plugin.saveConfig(self)
+
+    async def set_overlay_timer_position(self, position: str):
+        if position in WEBCAM_POSITIONS:
+            self._overlayTimerPosition = position
+            await Plugin.saveConfig(self)
+
+    async def set_overlay_logo_enabled(self, enabled: bool):
+        self._overlayLogoEnabled = bool(enabled)
+        await Plugin.saveConfig(self)
+
+    async def set_overlay_logo_position(self, position: str):
+        if position in WEBCAM_POSITIONS:
+            self._overlayLogoPosition = position
+            await Plugin.saveConfig(self)
+
+    # Local recording
+    async def is_recording_enabled(self):
+        return self._recordEnabled
+
+    async def set_recording_enabled(self, enabled: bool):
+        self._recordEnabled = bool(enabled)
+        await Plugin.saveConfig(self)
+
+    async def get_recording_status(self):
+        active = bool(self._recordEnabled and self._streaming_process is not None and self._recordFilePath)
+        return json.dumps({
+            "enabled": self._recordEnabled,
+            "active": active,
+            "path": self._recordFilePath,
+            "dir": Plugin._recording_dir(self),
+        })
+
+    # Scene cards
+    async def get_scene_card(self):
+        return self._sceneCardActive
+
+    async def get_scene_card_custom_text(self):
+        return self._sceneCardCustomText
+
+    async def set_scene_card_custom_text(self, text: str):
+        self._sceneCardCustomText = text or ""
+        await Plugin.saveConfig(self)
+
+    async def set_scene_card(self, card: str):
+        """Set the active scene card ("" = off) and restart the stream to apply it."""
+        if card and card != "custom" and card not in SCENE_CARDS:
+            return False
+        self._sceneCardActive = card or ""
+        await Plugin.saveConfig(self)
+        # Apply live by restarting the pipeline (brief RTMP reconnect).
+        if await Plugin.is_streaming(self, include_reconnect=False):
+            logger.info(f"Applying scene card '{self._sceneCardActive or 'off'}' via stream restart")
+            await Plugin.stop_streaming(self)
+            await Plugin.start_streaming(self)
+        return True
+
     # Config management
     async def loadConfig(self):
         logger.debug("Loading settings")
@@ -1410,6 +1658,19 @@ class Plugin:
         self._webcamPosition = self._settings.getSetting("webcam_position", "bottom-right")
         self._webcamSize = self._settings.getSetting("webcam_size", "medium")
         self._webcamFramerate = self._settings.getSetting("webcam_framerate", 30)
+        self._overlayTextEnabled = self._settings.getSetting("overlay_text_enabled", False)
+        self._overlayText = self._settings.getSetting("overlay_text", "")
+        self._overlayTextPosition = self._settings.getSetting("overlay_text_position", "top-left")
+        self._overlayTextSize = self._settings.getSetting("overlay_text_size", "medium")
+        self._overlayTimerEnabled = self._settings.getSetting("overlay_timer_enabled", False)
+        self._overlayTimerMode = self._settings.getSetting("overlay_timer_mode", "elapsed")
+        self._overlayTimerPosition = self._settings.getSetting("overlay_timer_position", "top-right")
+        self._overlayLogoEnabled = self._settings.getSetting("overlay_logo_enabled", False)
+        self._overlayLogoPosition = self._settings.getSetting("overlay_logo_position", "bottom-left")
+        self._recordEnabled = self._settings.getSetting("record_enabled", False)
+        self._sceneCardCustomText = self._settings.getSetting("scene_card_custom_text", "")
+        # Scene card active state is transient; never auto-start with a card showing.
+        self._sceneCardActive = ""
 
         await Plugin.saveConfig(self)
         return
@@ -1432,6 +1693,17 @@ class Plugin:
         self._settings.setSetting("webcam_position", self._webcamPosition)
         self._settings.setSetting("webcam_size", self._webcamSize)
         self._settings.setSetting("webcam_framerate", self._webcamFramerate)
+        self._settings.setSetting("overlay_text_enabled", self._overlayTextEnabled)
+        self._settings.setSetting("overlay_text", self._overlayText)
+        self._settings.setSetting("overlay_text_position", self._overlayTextPosition)
+        self._settings.setSetting("overlay_text_size", self._overlayTextSize)
+        self._settings.setSetting("overlay_timer_enabled", self._overlayTimerEnabled)
+        self._settings.setSetting("overlay_timer_mode", self._overlayTimerMode)
+        self._settings.setSetting("overlay_timer_position", self._overlayTimerPosition)
+        self._settings.setSetting("overlay_logo_enabled", self._overlayLogoEnabled)
+        self._settings.setSetting("overlay_logo_position", self._overlayLogoPosition)
+        self._settings.setSetting("record_enabled", self._recordEnabled)
+        self._settings.setSetting("scene_card_custom_text", self._sceneCardCustomText)
         return
 
     async def _main(self):

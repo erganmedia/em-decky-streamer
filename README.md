@@ -21,6 +21,11 @@ Based on [decky-recorder-fork](https://github.com/SDH-Stewardship/decky-recorder
   - B-frames for improved compression
 - **Webcam overlay (picture-in-picture)**: composite a plugged-in USB webcam into any
   corner of the stream, with selectable device, corner, and size
+- **On-screen overlays**: custom text (title/handle/message), a live timer or wall clock,
+  and a PNG logo/watermark — each with selectable corner
+- **Scene cards**: switch to a full-screen "Be Right Back / Starting Soon / Ending" (or
+  custom) card live, without ending the stream
+- **Local recording**: save an MKV copy to disk while streaming (shares the stream's encode)
 - **Microphone support** with echo cancellation
 - **Optional enhanced noise cancellation** (requires additional binary)
 - **Live stream duration indicator**
@@ -139,6 +144,32 @@ clipboard) and import it — no need to create the file yourself.
    `custom_rtmp_url` is optional. Your edits are never overwritten.
 2. In the plugin, tap **Import Keys From File**.
 3. Keys are merged into your per-platform storage and saved.
+
+## Overlays, Recording & Scene Cards
+
+### Overlays
+
+In the **Overlays** section you can enable any combination of:
+
+- **Text**: a title, social handle, or message; pick the corner and size.
+- **Timer**: a stream-elapsed timer or a wall clock; pick the corner.
+- **Logo**: a PNG watermark in a corner. Place your image at
+  `~/homebrew/data/em-decky-streamer/logo.png` (copy it in Desktop Mode).
+
+Overlays are applied when the stream starts, so set them before going live.
+
+### Recording
+
+Toggle **Recording → Save recording while streaming** to keep a local copy. The recording
+is written as an MKV to `~/Videos/em-decky-streamer/` and reuses the stream's hardware
+encode (negligible extra load). MKV is used so a recording survives an abrupt shutdown.
+
+### Scene Cards
+
+Use **Scene Cards** to switch to a full-screen card — **Be Right Back**, **Starting Soon**,
+**Ending**, or **Custom Text** — without ending your stream. Selecting a card (or **Off**)
+while live briefly restarts the pipeline, so viewers see a short reconnect. Great for
+stepping away or opening/closing your stream.
 
 ## Platform RTMP URLs
 
