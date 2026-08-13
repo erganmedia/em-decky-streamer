@@ -94,6 +94,21 @@ const WEBCAM_SIZE_OPTIONS: DropdownOption[] = [
   { data: "large", label: "Large" } as SingleDropdownOption
 ];
 
+// Timer overlay mode options
+const TIMER_MODE_OPTIONS: DropdownOption[] = [
+  { data: "elapsed", label: "Stream Elapsed" } as SingleDropdownOption,
+  { data: "clock", label: "Wall Clock" } as SingleDropdownOption
+];
+
+// Scene card options (empty = off / show live gameplay)
+const SCENE_CARD_OPTIONS: DropdownOption[] = [
+  { data: "", label: "Off (Live Gameplay)" } as SingleDropdownOption,
+  { data: "brb", label: "Be Right Back" } as SingleDropdownOption,
+  { data: "starting", label: "Starting Soon" } as SingleDropdownOption,
+  { data: "ending", label: "Ending" } as SingleDropdownOption,
+  { data: "custom", label: "Custom Text" } as SingleDropdownOption
+];
+
 // Helper function to safely get an option from the list, always returning a valid option
 const getSelectedOption = <T,>(options: DropdownOption[], value: T | null | undefined): DropdownOption => {
   if (value === null || value === undefined) {
@@ -178,6 +193,23 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
   const [webcamDeviceList, setWebcamDeviceList] = useState<{ data: string; label: string }[]>([{ data: "", label: "Auto (first detected)" }]);
   const [webcamPosition, setWebcamPosition] = useState("bottom-right");
   const [webcamSize, setWebcamSize] = useState("medium");
+
+  // Overlay settings
+  const [overlayTextEnabled, setOverlayTextEnabled] = useState(false);
+  const [overlayText, setOverlayText] = useState("");
+  const [overlayTextPosition, setOverlayTextPosition] = useState("top-left");
+  const [overlayTextSize, setOverlayTextSize] = useState("medium");
+  const [overlayTimerEnabled, setOverlayTimerEnabled] = useState(false);
+  const [overlayTimerMode, setOverlayTimerMode] = useState("elapsed");
+  const [overlayTimerPosition, setOverlayTimerPosition] = useState("top-right");
+  const [overlayLogoEnabled, setOverlayLogoEnabled] = useState(false);
+  const [overlayLogoPosition, setOverlayLogoPosition] = useState("bottom-left");
+  const [logoPresent, setLogoPresent] = useState(false);
+
+  // Recording + scene cards
+  const [recordingEnabled, setRecordingEnabled] = useState(false);
+  const [sceneCard, setSceneCard] = useState("");
+  const [sceneCardCustomText, setSceneCardCustomText] = useState("");
 
   // Build resolution options with dynamic native label
   const getResolutionOptions = (): DropdownOption[] => {
@@ -292,6 +324,27 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
       const sizeResult = getWebcamSize.result as string;
       const validSizes = ["small", "medium", "large"];
       setWebcamSize(validSizes.includes(sizeResult) ? sizeResult : "medium");
+
+      // Load overlay settings
+      const ov = JSON.parse((await serverAPI.callPluginMethod('get_overlay_settings', {})).result as string);
+      setOverlayTextEnabled(ov.text_enabled === true);
+      setOverlayText(ov.text || "");
+      setOverlayTextPosition(ov.text_position || "top-left");
+      setOverlayTextSize(ov.text_size || "medium");
+      setOverlayTimerEnabled(ov.timer_enabled === true);
+      setOverlayTimerMode(ov.timer_mode || "elapsed");
+      setOverlayTimerPosition(ov.timer_position || "top-right");
+      setOverlayLogoEnabled(ov.logo_enabled === true);
+      setOverlayLogoPosition(ov.logo_position || "bottom-left");
+      setLogoPresent(ov.logo_present === true);
+
+      // Load recording + scene card state
+      const rec = JSON.parse((await serverAPI.callPluginMethod('get_recording_status', {})).result as string);
+      setRecordingEnabled(rec.enabled === true);
+      const sc = await serverAPI.callPluginMethod('get_scene_card', {});
+      setSceneCard(sc.result as string || "");
+      const scText = await serverAPI.callPluginMethod('get_scene_card_custom_text', {});
+      setSceneCardCustomText(scText.result as string || "");
     } finally {
       setIsLoading(false);
     }
@@ -948,6 +1001,167 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
             )}
           </>
         )}
+      </PanelSection>
+
+      <PanelSection title="Overlays">
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Text"
+            checked={overlayTextEnabled}
+            disabled={isStreaming}
+            onChange={(e) => { setOverlayTextEnabled(e); serverAPI.callPluginMethod('set_overlay_text_enabled', { enabled: e }); }}
+          />
+        </PanelSectionRow>
+        {overlayTextEnabled && (
+          <>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={isStreaming}
+                onClick={() => {
+                  showTextInputModal("Overlay Text", overlayText, async (value) => {
+                    setOverlayText(value);
+                    await serverAPI.callPluginMethod('set_overlay_text', { text: value });
+                  });
+                }}
+              >
+                {overlayText ? overlayText : "Tap to enter overlay text..."}
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={WEBCAM_POSITION_OPTIONS}
+                selectedOption={getSelectedOption(WEBCAM_POSITION_OPTIONS, overlayTextPosition)}
+                strDefaultLabel={getSelectedOption(WEBCAM_POSITION_OPTIONS, overlayTextPosition).label as string}
+                disabled={isStreaming}
+                onChange={(o) => { const v = o.data as string; setOverlayTextPosition(v); serverAPI.callPluginMethod('set_overlay_text_position', { position: v }); }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={WEBCAM_SIZE_OPTIONS}
+                selectedOption={getSelectedOption(WEBCAM_SIZE_OPTIONS, overlayTextSize)}
+                strDefaultLabel={getSelectedOption(WEBCAM_SIZE_OPTIONS, overlayTextSize).label as string}
+                disabled={isStreaming}
+                onChange={(o) => { const v = o.data as string; setOverlayTextSize(v); serverAPI.callPluginMethod('set_overlay_text_size', { size: v }); }}
+              />
+            </PanelSectionRow>
+          </>
+        )}
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Timer"
+            checked={overlayTimerEnabled}
+            disabled={isStreaming}
+            onChange={(e) => { setOverlayTimerEnabled(e); serverAPI.callPluginMethod('set_overlay_timer_enabled', { enabled: e }); }}
+          />
+        </PanelSectionRow>
+        {overlayTimerEnabled && (
+          <>
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={TIMER_MODE_OPTIONS}
+                selectedOption={getSelectedOption(TIMER_MODE_OPTIONS, overlayTimerMode)}
+                strDefaultLabel={getSelectedOption(TIMER_MODE_OPTIONS, overlayTimerMode).label as string}
+                disabled={isStreaming}
+                onChange={(o) => { const v = o.data as string; setOverlayTimerMode(v); serverAPI.callPluginMethod('set_overlay_timer_mode', { mode: v }); }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={WEBCAM_POSITION_OPTIONS}
+                selectedOption={getSelectedOption(WEBCAM_POSITION_OPTIONS, overlayTimerPosition)}
+                strDefaultLabel={getSelectedOption(WEBCAM_POSITION_OPTIONS, overlayTimerPosition).label as string}
+                disabled={isStreaming}
+                onChange={(o) => { const v = o.data as string; setOverlayTimerPosition(v); serverAPI.callPluginMethod('set_overlay_timer_position', { position: v }); }}
+              />
+            </PanelSectionRow>
+          </>
+        )}
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Logo"
+            checked={overlayLogoEnabled}
+            disabled={isStreaming}
+            onChange={(e) => { setOverlayLogoEnabled(e); serverAPI.callPluginMethod('set_overlay_logo_enabled', { enabled: e }); }}
+          />
+        </PanelSectionRow>
+        {overlayLogoEnabled && (
+          <>
+            <PanelSectionRow>
+              <Dropdown
+                rgOptions={WEBCAM_POSITION_OPTIONS}
+                selectedOption={getSelectedOption(WEBCAM_POSITION_OPTIONS, overlayLogoPosition)}
+                strDefaultLabel={getSelectedOption(WEBCAM_POSITION_OPTIONS, overlayLogoPosition).label as string}
+                disabled={isStreaming}
+                onChange={(o) => { const v = o.data as string; setOverlayLogoPosition(v); serverAPI.callPluginMethod('set_overlay_logo_position', { position: v }); }}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <div style={{ fontSize: '12px', color: logoPresent ? '#888' : '#ffaa00' }}>
+                {logoPresent
+                  ? "Using ~/homebrew/data/em-decky-streamer/logo.png"
+                  : "Place a PNG at ~/homebrew/data/em-decky-streamer/logo.png (Desktop Mode)"}
+              </div>
+            </PanelSectionRow>
+          </>
+        )}
+        <PanelSectionRow>
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            Overlays apply when the stream starts
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Recording">
+        <PanelSectionRow>
+          <ToggleField
+            label="Save recording while streaming"
+            checked={recordingEnabled}
+            disabled={isStreaming}
+            onChange={(e) => { setRecordingEnabled(e); serverAPI.callPluginMethod('set_recording_enabled', { enabled: e }); }}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            Saves an MKV copy to ~/Videos/em-decky-streamer (shares the stream's encode)
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Scene Cards">
+        <PanelSectionRow>
+          <Dropdown
+            rgOptions={SCENE_CARD_OPTIONS}
+            selectedOption={getSelectedOption(SCENE_CARD_OPTIONS, sceneCard)}
+            strDefaultLabel={getSelectedOption(SCENE_CARD_OPTIONS, sceneCard).label as string}
+            onChange={(o) => { const v = o.data as string; setSceneCard(v); serverAPI.callPluginMethod('set_scene_card', { card: v }); }}
+          />
+        </PanelSectionRow>
+        {sceneCard === "custom" && (
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              onClick={() => {
+                showTextInputModal("Scene Card Text", sceneCardCustomText, async (value) => {
+                  setSceneCardCustomText(value);
+                  await serverAPI.callPluginMethod('set_scene_card_custom_text', { text: value });
+                  // Re-apply if the custom card is currently active.
+                  await serverAPI.callPluginMethod('set_scene_card', { card: 'custom' });
+                });
+              }}
+            >
+              {sceneCardCustomText ? sceneCardCustomText : "Tap to enter card text..."}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            Switches a full-screen card on/off live (brief reconnect when toggled while streaming)
+          </div>
+        </PanelSectionRow>
       </PanelSection>
     </div>
   );
