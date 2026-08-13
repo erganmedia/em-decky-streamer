@@ -19,6 +19,8 @@ Based on [decky-recorder-fork](https://github.com/SDH-Stewardship/decky-recorder
 - **Advanced encoder options** (optional):
   - Keyframe interval (GOP size)
   - B-frames for improved compression
+- **Webcam overlay (picture-in-picture)**: composite a plugged-in USB webcam into any
+  corner of the stream, with selectable device, corner, and size
 - **Microphone support** with echo cancellation
 - **Optional enhanced noise cancellation** (requires additional binary)
 - **Live stream duration indicator**
@@ -102,7 +104,14 @@ make it
    - **Keyframe Interval**: Controls how often full frames are sent (affects seeking/quality)
    - **B-Frames**: Improves compression quality but adds slight latency
 
-5. Press "Start Streaming" to go live!
+5. (Optional) Under "Webcam Overlay", enable your webcam:
+   - **Enable Webcam**: turns on the picture-in-picture overlay
+   - **Device**: pick the capture device (or leave on "Auto" for the first detected)
+   - **Position**: which corner the webcam appears in
+   - **Size**: Small / Medium / Large (fraction of the stream width)
+   - Webcam settings apply when you start the stream; stop the stream to change them.
+
+6. Press "Start Streaming" to go live!
 
 ## Managing Stream Keys
 
@@ -185,6 +194,13 @@ After installing, restart the microphone toggle to see noise reduction options.
 - Make sure game audio is playing through the default output
 - If using microphone, try adjusting the gain
 - Check that the correct microphone source is selected
+
+### Webcam not showing
+- Make sure the webcam is plugged in **before** starting the stream
+- Re-open the device dropdown to refresh the list, or leave it on "Auto"
+- Some webcams expose multiple `/dev/video*` nodes; pick the one that previews correctly
+- The overlay adds CPU load — if you see dropped frames, use a smaller overlay size,
+  drop to 720p, or stream at 30 fps
 
 ### Settings not saving
 - Settings are saved when you change them
