@@ -1,248 +1,236 @@
-# EM Decky Streamer
+<div align="center">
 
-A Decky Loader plugin for streaming Steam Deck gameplay to RTMP endpoints like Twitch, YouTube Live, Kick, and other streaming platforms.
+# 🎥 EM Decky Streamer
 
-Based on [decky-recorder-fork](https://github.com/SDH-Stewardship/decky-recorder-fork) by marissa999/safijari.
+**Go live from your Steam Deck — straight to Twitch, YouTube, Kick, Facebook, or any RTMP server.**
 
-## Features
+Hardware-encoded streaming with per-platform keys, webcam picture-in-picture, on-screen
+overlays, scene cards, and local recording — all from the Decky Quick Access menu.
 
-- **Platform Presets**: One-click setup for Twitch, YouTube, Kick, Facebook, or custom RTMP servers
-- **Per-platform stream keys**: each platform stores its own key; switching platforms
-  swaps the key automatically. Reveal toggle to verify entry, plus bulk import from a file
-- **Hardware-accelerated H.264 encoding** using VAAPI for efficient streaming
-- **Configurable video settings**:
-  - Bitrate: 1000-8000 kbps
-  - Resolution: Native (auto-detected), 720p, 800p, or 1080p
-  - Framerate: 30 or 60 fps
-- **Audio settings**:
-  - Bitrate options: 96, 128, 160, 192, or 256 kbps
-- **Advanced encoder options** (optional):
-  - Keyframe interval (GOP size)
-  - B-frames for improved compression
-- **Webcam overlay (picture-in-picture)**: composite a plugged-in USB webcam into any
-  corner of the stream, with selectable device, corner, and size
-- **On-screen overlays**: custom text (title/handle/message), a live timer or wall clock,
-  and a PNG logo/watermark — each with selectable corner
-- **Scene cards**: switch to a full-screen "Be Right Back / Starting Soon / Ending" (or
-  custom) card live, without ending the stream
-- **Local recording**: save an MKV copy to disk while streaming (shares the stream's encode)
-- **Microphone support** with echo cancellation
-- **Optional enhanced noise cancellation** (requires additional binary)
-- **Live stream duration indicator**
+*An [erganmedia](https://github.com/erganmedia) project.*
 
-## Requirements
+</div>
 
-- Steam Deck with Decky Loader installed
-- Node.js 18+ (for building from source)
-- pnpm (for building from source)
-- Docker (for building from source)
-- jq (for building from source)
+---
 
-## Screenshot
-![Decky-Streamer Example Screenshot](decky-streamer-screenshot.jpeg)
+## ✨ Features
 
-## Installation
+**Streaming**
+- 🚀 **One-tap platform presets** — Twitch, YouTube, Kick, Facebook, or a custom RTMP/RTMPS URL
+- ⚡ **Hardware H.264 encoding** (VAAPI) — low overhead while you game
+- 🎚️ **Tunable video** — 1000–8000 kbps, resolution (Native / 720p / 800p / 1080p), 30 or 60 fps
+- 🔊 **Tunable audio** — 96 / 128 / 160 / 192 / 256 kbps AAC
+- 🛠️ **Advanced encoder options** — keyframe interval (GOP) and B-frames
+- ⏱️ **Live duration indicator** and automatic recovery on network hiccups / sleep
 
-### From Release ZIP
+**Stream keys**
+- 🔑 **Per-platform keys** — each platform remembers its own key; switching platforms swaps it automatically
+- 👁️ **Reveal toggle** — verify a long key instead of typing it blind
+- 📄 **Import from file** — fill keys in Desktop Mode and import; a template is created for you on first run
 
-1. Download the latest `decky-streamer.zip` from releases
-2. Open Decky Loader settings on your Steam Deck
-3. Go to the "Developer" section
-4. Click "Install Plugin From ZIP"
-5. Select the downloaded ZIP file
+**On-screen extras**
+- 📷 **Webcam picture-in-picture** — drop a USB webcam into any corner (device / corner / size)
+- 🅰️ **Text overlay** — title, social handle, or message (corner + size)
+- ⏲️ **Timer overlay** — stream-elapsed timer or wall clock
+- 🖼️ **Logo / watermark** — a PNG in any corner
+- 🎬 **Scene cards** — flip to a full-screen *Be Right Back / Starting Soon / Ending / Custom* card **live**, without ending the stream
 
-### Building from Source
+**Recording & audio**
+- 💾 **Local recording** — save an MKV copy while streaming (reuses the stream's encode; survives an abrupt shutdown)
+- 🎙️ **Microphone** with echo cancellation and **bundled** enhanced noise suppression
 
-1. Initialize the project:
-   ```bash
-   make init
-   ```
+---
 
-2. Edit the `.env` file with your Steam Deck's IP/hostname:
-   ```
-   DECK_USER=deck
-   DECK_HOST=<your-steamdeck-ip>
-   DECK_PORT=22
-   DECK_HOME=/home/deck
-   DECK_KEY=~/.ssh/id_rsa
-   ```
+## 📸 Screenshot
 
-3. Copy your SSH key to the Steam Deck:
-   ```bash
-   make copy-ssh-key
-   ```
+![EM Decky Streamer](decky-streamer-screenshot.jpeg)
 
-4. Build the plugin:
-   ```bash
-   make build
-   ```
+---
 
-5. Deploy to your Steam Deck:
-   ```bash
-   make deploy
-   ```
+## 📦 Installation
 
-Or do it all in one step (after init):
+> Installs as **“EM Decky Streamer”**, separate from any other streaming plugin — it won't overwrite them.
+
+### From a release ZIP (easiest)
+
+1. Get `em-decky-streamer.zip` (from releases, or build it — see below).
+2. Copy it to your Steam Deck.
+3. **Decky → ⚙️ Settings → General →** enable **Developer Mode**.
+4. **Developer → Install Plugin from ZIP File →** pick the ZIP.
+5. If it doesn't appear, reload Decky or reboot.
+
+### Build it yourself
+
+**Requirements:** Node 18+, pnpm, Docker (bundles GStreamer), and `jq`.
+
+Fastest path — a self-contained ZIP with bundled GStreamer libraries:
+
 ```bash
-make it
+make zip-full        # → tmp/em-decky-streamer.zip
 ```
 
-## Usage
+Deploy over SSH while iterating (needs SSH enabled on the Deck):
 
-1. Open the Decky menu on your Steam Deck
+```bash
+make init            # scaffolds .env + installs deps
+# edit .env: DECK_HOST=<deck-ip>, DECK_USER=deck, DECK_KEY=~/.ssh/id_rsa
+make copy-ssh-key    # authorize your key on the Deck
+make it              # build + deploy + restart Decky
+```
 
-2. Find "Decky Streamer" in the plugin list
+| Command | What it does |
+|---|---|
+| `make zip` | Frontend-only ZIP (uses the Deck's system GStreamer) |
+| `make zip-full` | ZIP **with bundled GStreamer** (recommended) |
+| `make build` | Build frontend + backend libraries |
+| `make it` | Build, rsync to the Deck, restart Decky |
+| `make uninstall-plugin` | Remove the plugin from the Deck |
 
-3. Configure your stream settings:
-   - **Platform**: Select your streaming platform (Twitch, YouTube, etc.) or "Custom" for other RTMP servers
-   - **Stream Key**: Your secret stream key from your platform's dashboard.
-     Keys are stored **per platform**, so switching platforms shows that platform's
-     own key. Tap the key field and toggle **Reveal key** to check what you typed.
-   - **Video Bitrate**: Higher = better quality but more bandwidth
-     - 4500 kbps recommended for 720p60
-     - 6000 kbps recommended for 1080p60
-   - **Resolution**: 720p recommended for stable streaming
-   - **Framerate**: 60 fps for smooth gameplay, 30 fps for lower bandwidth
-   - **Audio Bitrate**: 160 kbps is a good default
+---
 
-4. (Optional) Enable "Show Advanced Options" for:
-   - **Keyframe Interval**: Controls how often full frames are sent (affects seeking/quality)
-   - **B-Frames**: Improves compression quality but adds slight latency
+## 🎮 Usage
 
-5. (Optional) Under "Webcam Overlay", enable your webcam:
-   - **Enable Webcam**: turns on the picture-in-picture overlay
-   - **Device**: pick the capture device (or leave on "Auto" for the first detected)
-   - **Position**: which corner the webcam appears in
-   - **Size**: Small / Medium / Large (fraction of the stream width)
-   - Webcam settings apply when you start the stream; stop the stream to change them.
+1. Open the **Decky** menu → **EM Decky Streamer**.
+2. Pick a **Platform** and enter your **Stream Key**.
+3. Set **Video Bitrate / Resolution / Framerate** and **Audio Bitrate**.
+4. (Optional) Configure **Webcam**, **Overlays**, **Recording**, and **Scene Cards**.
+5. Press **Start Streaming** 🔴.
 
-6. Press "Start Streaming" to go live!
+**Recommended starting points:** 720p60 @ ~4500 kbps, or 1080p60 @ ~6000 kbps. Drop to
+30 fps or 720p if your upload is limited.
 
-## Managing Stream Keys
+### 🔑 Stream keys
 
-Each platform keeps its own stream key, so you can set up Twitch, YouTube, Kick, etc.
-once and switch between them without re-entering keys.
+Keys are stored **per platform**, so set up Twitch, YouTube, Kick, etc. once and switch
+freely. Tap the key field and flip **Reveal key** to check what you entered.
 
-### Import keys from a file
+**Import instead of typing.** On first run the plugin writes a template to
+`~/homebrew/data/em-decky-streamer/stream_keys.json`. Fill it in from Desktop Mode
+(real keyboard + clipboard), then tap **Import Keys From File**:
 
-Typing long keys on the virtual keyboard in Game Mode is painful. The plugin creates a
-template file on first install so you can fill it in from Desktop Mode (real keyboard +
-clipboard) and import it — no need to create the file yourself.
+```json
+{
+  "twitch": "live_xxxxxxxx",
+  "youtube": "xxxx-xxxx-xxxx-xxxx",
+  "kick": "xxxxxxxx",
+  "facebook": "FB-xxxxxxxx",
+  "custom": "xxxxxxxx",
+  "custom_rtmp_url": "rtmp://your.server/app"
+}
+```
 
-1. On first run the plugin writes `~/homebrew/data/em-decky-streamer/stream_keys.json`:
-   ```json
-   {
-     "twitch": "live_xxxxxxxx",
-     "youtube": "xxxx-xxxx-xxxx-xxxx",
-     "kick": "xxxxxxxx",
-     "facebook": "FB-xxxxxxxx",
-     "custom": "xxxxxxxx",
-     "custom_rtmp_url": "rtmp://your.server/app"
-   }
-   ```
-   Fill in only the platforms you use; leave the rest blank (blank values are ignored).
-   `custom_rtmp_url` is optional. Your edits are never overwritten.
-2. In the plugin, tap **Import Keys From File**.
-3. Keys are merged into your per-platform storage and saved.
+Fill in only the platforms you use; blanks are ignored, `custom_rtmp_url` is optional, and
+your edits are never overwritten.
 
-## Overlays, Recording & Scene Cards
+### 📷 Webcam (picture-in-picture)
 
-### Overlays
+Plug the webcam in **before** starting, enable it, then choose the **device**
+(or leave on *Auto*), **corner**, and **size**. Applies at stream start.
 
-In the **Overlays** section you can enable any combination of:
+### 🅰️ Overlays
 
-- **Text**: a title, social handle, or message; pick the corner and size.
-- **Timer**: a stream-elapsed timer or a wall clock; pick the corner.
-- **Logo**: a PNG watermark in a corner. Place your image at
-  `~/homebrew/data/em-decky-streamer/logo.png` (copy it in Desktop Mode).
+Enable any combination of **Text**, **Timer** (elapsed or wall clock), and **Logo**, each
+with a corner. For the logo, drop a PNG at
+`~/homebrew/data/em-decky-streamer/logo.png` in Desktop Mode. Overlays apply at stream start.
 
-Overlays are applied when the stream starts, so set them before going live.
+### 🎬 Scene cards
 
-### Recording
+Switch to a full-screen **Be Right Back / Starting Soon / Ending / Custom** card — or back
+to **Off (Live Gameplay)** — at any time. Toggling while live briefly restarts the pipeline,
+so viewers see a short reconnect. Perfect for opening, intermissions, and outros.
 
-Toggle **Recording → Save recording while streaming** to keep a local copy. The recording
-is written as an MKV to `~/Videos/em-decky-streamer/` and reuses the stream's hardware
-encode (negligible extra load). MKV is used so a recording survives an abrupt shutdown.
+### 💾 Recording
 
-### Scene Cards
+Toggle **Save recording while streaming** to keep a local **MKV** in
+`~/Videos/em-decky-streamer/`. It reuses the stream's hardware encode (negligible extra
+load) and MKV is used so the file stays valid even if the Deck shuts down unexpectedly.
 
-Use **Scene Cards** to switch to a full-screen card — **Be Right Back**, **Starting Soon**,
-**Ending**, or **Custom Text** — without ending your stream. Selecting a card (or **Off**)
-while live briefly restarts the pipeline, so viewers see a short reconnect. Great for
-stepping away or opening/closing your stream.
+### 🎙️ Microphone
 
-## Platform RTMP URLs
+Enable the mic for echo-cancelled voice. Enhanced noise suppression (rnnoise) is **bundled**
+— no extra download needed. Adjust gain and, when available, the noise-reduction amount.
 
-The plugin includes built-in presets for these platforms:
+---
 
-| Platform | RTMP URL (built-in) |
-|----------|---------------------|
+## 🌐 Platform RTMP URLs
+
+Built-in presets:
+
+| Platform | RTMP URL |
+|---|---|
 | Twitch | `rtmp://ingest.global-contribute.live-video.net/app` |
 | YouTube | `rtmp://a.rtmp.youtube.com/live2` |
 | Kick | `rtmp://fa723fc1b171.global-contribute.live-video.net/app` |
 | Facebook | `rtmps://live-api-s.facebook.com:443/rtmp` |
 
-For custom RTMP servers, select "Custom" and enter your server URL.
+For anything else, choose **Custom** and enter your server URL.
 
-## Enhanced Noise Cancellation (Optional)
+---
 
-For better microphone noise cancellation, you can download an enhanced binary:
+## 🩹 Troubleshooting
 
-```bash
-# Download GPL-3 binary for superior denoising
-denoise_version="1.03"
-denoise_zip_url="https://github.com/werman/noise-suppression-for-voice/releases/download/v${denoise_version}/linux-rnnoise.zip"
-denoise_zip_file_path="/home/deck/homebrew/data/decky-streamer/linux-rnnoise.zip"
-denoise_extracted_file_path="/home/deck/homebrew/data/decky-streamer/librnnoise_ladspa.so"
+Logs live at `~/homebrew/logs/em-decky-streamer/`.
 
-mkdir -p /home/deck/homebrew/data/decky-streamer
-wget "${denoise_zip_url}" -O "${denoise_zip_file_path}"
-unzip -j "${denoise_zip_file_path}" 'linux-rnnoise/ladspa/librnnoise_ladspa.so' -d /tmp
-mv /tmp/librnnoise_ladspa.so "${denoise_extracted_file_path}"
-```
+<details>
+<summary><b>Stream won't start</b></summary>
 
-After installing, restart the microphone toggle to see noise reduction options.
+- Double-check the stream key and that the platform's RTMP URL is reachable
+- Confirm a stable connection
+- Check the logs
+</details>
 
-## Troubleshooting
+<details>
+<summary><b>Black screen / no video</b></summary>
 
-### Stream won't start
-- Verify your stream key is correct
-- Check that your platform's RTMP URL is accessible
-- Ensure you have a stable internet connection
-- Check the plugin logs at `~/homebrew/logs/decky-streamer/`
+- Restart the stream
+- Check the logs for capture errors
+</details>
 
-### Black screen / No video
-- Try restarting the stream
-- Check the plugin logs at `~/homebrew/logs/decky-streamer/`
+<details>
+<summary><b>Audio crackle / dropouts for a few seconds</b></summary>
 
-### Poor stream quality
-- Reduce video bitrate if your upload speed is limited
-- Try 720p resolution instead of 1080p
-- Use 30 fps instead of 60 fps to reduce bandwidth
-- Close other network-intensive applications
+Usually a transient stall — a Wi-Fi hiccup (most common), a slow SD card while recording, or
+a brief GPU spike — that momentarily backs up the pipeline. The audio path is buffered and
+decoupled to absorb short stalls, and the recording branch is drop-tolerant so a slow card
+can't stall the live stream. If it persists:
 
-### Audio issues
-- Make sure game audio is playing through the default output
-- If using microphone, try adjusting the gain
-- Check that the correct microphone source is selected
+- Prefer a strong 5 GHz Wi-Fi connection (or dock + Ethernet)
+- Lower the video bitrate so the uplink has headroom
+- If recording, use a fast microSD or record less often
+- Check the logs around the timestamp for `rtmpsink` / `pulsesrc` warnings
+</details>
 
-### Webcam not showing
-- Make sure the webcam is plugged in **before** starting the stream
-- Re-open the device dropdown to refresh the list, or leave it on "Auto"
-- Some webcams expose multiple `/dev/video*` nodes; pick the one that previews correctly
-- The overlay adds CPU load — if you see dropped frames, use a smaller overlay size,
-  drop to 720p, or stream at 30 fps
+<details>
+<summary><b>Poor stream quality</b></summary>
 
-### Settings not saving
-- Settings are saved when you change them
-- If issues persist, try reloading the plugin from Decky settings
+- Lower the video bitrate, drop to 720p, or use 30 fps
+- Close other network-heavy apps
+</details>
 
-## License
+<details>
+<summary><b>Webcam not showing</b></summary>
 
-GPL 3.0
+- Plug it in **before** starting the stream
+- Re-open the device dropdown to refresh, or leave it on *Auto*
+- Some webcams expose several `/dev/video*` nodes — pick the one that previews correctly
+- Overlays add some CPU load; if you see dropped frames, use a smaller size / 720p / 30 fps
+</details>
 
-## Acknowledgments
+<details>
+<summary><b>Settings not saving</b></summary>
 
-- [decky-recorder-fork](https://github.com/SDH-Stewardship/decky-recorder-fork) by marissa999/safijari
-- [Recapture Plugin](https://git.sr.ht/~avery/recapture) by Avery
-- [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) team
+- Settings save on change; if in doubt, reload the plugin from Decky settings
+</details>
+
+---
+
+## 📜 License
+
+GPL-3.0-only.
+
+## 🙏 Acknowledgments
+
+- **[decky-streamer](https://github.com/deamos/decky-streamer)** by **Deamos** — the plugin EM Decky Streamer is built on
+- **[decky-recorder-fork](https://github.com/SDH-Stewardship/decky-recorder-fork)** by marissa999 / safijari
+- **[Recapture](https://git.sr.ht/~avery/recapture)** by Avery
+- The **[Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader)** team

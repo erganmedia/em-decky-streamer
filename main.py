@@ -893,7 +893,7 @@ class Plugin:
                 sink_chain = (
                     f"{encoder} {encoder_opts} ! h264parse config-interval=1 ! tee name=vtee "
                     f"vtee. ! queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! {ts_elem}{flv} "
-                    f"vtee. ! queue max-size-buffers=120 max-size-bytes=0 max-size-time=0 ! "
+                    f"vtee. ! queue max-size-buffers=400 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
                     f"matroskamux name=recmux ! filesink location=\"{recording_path}\" sync=false"
                 )
             else:
@@ -966,9 +966,13 @@ class Plugin:
 
             # Audio pipeline - AAC encoded for RTMP (teed to the recording muxer if recording).
             audio_bitrate_bps = self._audioBitrate * 1000
+            # A decouple queue after pulsesrc absorbs brief downstream stalls (network/disk/
+            # GPU) so they don't backpressure the live capture and corrupt audio.
             audio_encoded = (
                 f' pulsesrc device="{self._deckySinkModuleName}.monitor" ! '
-                f'audio/x-raw,channels=2 ! audioconvert ! '
+                f'audio/x-raw,channels=2 ! '
+                f'queue max-size-buffers=0 max-size-bytes=0 max-size-time=2000000000 ! '
+                f'audioconvert ! '
                 f'avenc_aac bitrate={audio_bitrate_bps} ! '
             )
             if recording_path:
@@ -976,10 +980,10 @@ class Plugin:
                     cmd + audio_encoded
                     + 'tee name=atee '
                     + 'atee. ! queue ! mux. '
-                    + 'atee. ! queue ! recmux.'
+                    + 'atee. ! queue leaky=downstream ! recmux.'
                 )
             else:
-                cmd = cmd + audio_encoded + 'mux.'
+                cmd = cmd + audio_encoded + 'queue ! mux.'
 
             # Start the streaming process (use plugin bin for LD_LIBRARY_PATH so bundled librtmp is found)
             # start_new_session=True so we can kill the whole process group on timeout (shell + gst-launch)
@@ -1199,7 +1203,9 @@ class Plugin:
         audio_device_output = get_cmd_output("pactl get-default-sink", log=False)
 
         get_cmd_output(f"pactl load-module module-null-sink sink_name={self._deckySinkModuleName}")
-        get_cmd_output(f"pactl load-module module-loopback source={audio_device_output}.monitor sink={self._deckySinkModuleName}")
+        # Fixed latency stabilizes the cross-clock bridge (device monitor -> null sink),
+        # reducing drift-correction artifacts over long streams.
+        get_cmd_output(f"pactl load-module module-loopback source={audio_device_output}.monitor sink={self._deckySinkModuleName} latency_msec=200")
 
         if await Plugin.is_mic_enabled(self):
             await Plugin.attach_mic(self)
