@@ -7,6 +7,10 @@ import time
 import json
 from pathlib import Path
 from urllib.parse import urlparse
+import urllib.request
+import shutil
+import zipfile
+import tempfile
 from settings import SettingsManager
 import decky_plugin
 import logging
@@ -463,6 +467,8 @@ class Plugin:
     # Scene cards (BRB / Starting Soon / Ending / custom)
     _sceneCardActive: str = ""  # "" = off; else brb|starting|ending|custom
     _sceneCardCustomText: str = ""
+    # Self-update
+    _updateBaseUrl: str = ""  # override for the update source; else build_info.update_base_url
     _micEnabled: bool = False
     _micGain: float = 13.0
     _noiseReductionPercent: int = 50
@@ -1631,6 +1637,133 @@ class Plugin:
             await Plugin.start_streaming(self)
         return True
 
+    # ---- Self-update (pull latest build from the bucket) ----
+    def _build_info(self):
+        """Read build_info.json baked into the installed plugin (version/commit/url)."""
+        try:
+            with open(os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "build_info.json")) as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def _effective_update_base_url(self):
+        url = (self._updateBaseUrl or Plugin._build_info(self).get("update_base_url", "") or "").strip()
+        return url.rstrip("/")
+
+    async def get_update_base_url(self):
+        return Plugin._effective_update_base_url(self)
+
+    async def set_update_base_url(self, url: str):
+        self._updateBaseUrl = (url or "").strip()
+        await Plugin.saveConfig(self)
+
+    async def get_update_info(self):
+        """Compare the installed build against the published version.json."""
+        bi = Plugin._build_info(self)
+        info = {
+            "configured": False,
+            "base_url": "",
+            "current_version": bi.get("version") or decky_plugin.DECKY_PLUGIN_VERSION,
+            "current_commit": bi.get("commit", ""),
+            "latest_version": "",
+            "latest_commit": "",
+            "built_at": "",
+            "update_available": False,
+            "error": "",
+        }
+        base = Plugin._effective_update_base_url(self)
+        if not base:
+            info["error"] = "No update URL configured"
+            return json.dumps(info)
+        info["configured"] = True
+        info["base_url"] = base
+        try:
+            req = urllib.request.Request(
+                f"{base}/version.json", headers={"Cache-Control": "no-cache"}
+            )
+            with urllib.request.urlopen(req, timeout=10) as r:
+                remote = json.loads(r.read().decode("utf-8"))
+            info["latest_version"] = remote.get("version", "")
+            info["latest_commit"] = remote.get("commit", "")
+            info["built_at"] = remote.get("built_at", "")
+            if info["latest_commit"]:
+                info["update_available"] = info["latest_commit"] != info["current_commit"]
+        except Exception as e:
+            info["error"] = f"Could not check for updates: {e}"
+        return json.dumps(info)
+
+    async def update_plugin(self):
+        """Download the latest zip and stage it over the installed plugin dir."""
+        result = {"ok": False, "message": "", "version": ""}
+        if await Plugin.is_streaming(self):
+            result["message"] = "Stop the stream before updating"
+            return json.dumps(result)
+        base = Plugin._effective_update_base_url(self)
+        if not base:
+            result["message"] = "No update URL configured"
+            return json.dumps(result)
+
+        plugin_dir = decky_plugin.DECKY_PLUGIN_DIR
+        tmp = tempfile.mkdtemp(prefix="emds-update-")
+        try:
+            zip_path = os.path.join(tmp, "plugin.zip")
+            logger.info(f"Downloading update from {base}/em-decky-streamer.zip")
+            urllib.request.urlretrieve(f"{base}/em-decky-streamer.zip", zip_path)
+            extract_root = os.path.join(tmp, "extract")
+            with zipfile.ZipFile(zip_path) as z:
+                z.extractall(extract_root)
+
+            # Locate the plugin root inside the zip (expected: em-decky-streamer/).
+            src = os.path.join(extract_root, "em-decky-streamer")
+            if not os.path.isdir(src):
+                subdirs = [
+                    os.path.join(extract_root, d)
+                    for d in os.listdir(extract_root)
+                    if os.path.isdir(os.path.join(extract_root, d))
+                ]
+                src = subdirs[0] if subdirs else extract_root
+            if not os.path.exists(os.path.join(src, "main.py")):
+                result["message"] = "Downloaded archive is not a valid plugin build"
+                return json.dumps(result)
+
+            try:
+                with open(os.path.join(src, "build_info.json")) as f:
+                    result["version"] = json.load(f).get("version", "")
+            except Exception:
+                pass
+
+            # Overwrite the installed files. Replacing running .py files is safe on
+            # Linux; the new code is picked up on reload/restart.
+            for name in os.listdir(src):
+                s = os.path.join(src, name)
+                d = os.path.join(plugin_dir, name)
+                if os.path.isdir(s):
+                    shutil.copytree(s, d, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(s, d)
+
+            result["ok"] = True
+            result["message"] = "Update installed"
+            logger.info(f"Staged update {result['version']} into {plugin_dir}")
+        except Exception as e:
+            result["message"] = f"Update failed: {e}"
+            logger.exception("update_plugin failed")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        return json.dumps(result)
+
+    async def request_restart(self):
+        """Best-effort Decky restart to load a staged update (detached, returns first)."""
+        cmd = "sleep 1; systemctl restart plugin_loader.service"
+        if os.geteuid() != 0:
+            cmd = "sleep 1; sudo -n systemctl restart plugin_loader.service"
+        try:
+            subprocess.Popen(cmd, shell=True, start_new_session=True)
+            return True
+        except Exception as e:
+            logger.warning(f"request_restart failed: {e}")
+            return False
+
     # Config management
     async def loadConfig(self):
         logger.debug("Loading settings")
@@ -1675,6 +1808,7 @@ class Plugin:
         self._overlayLogoPosition = self._settings.getSetting("overlay_logo_position", "bottom-left")
         self._recordEnabled = self._settings.getSetting("record_enabled", False)
         self._sceneCardCustomText = self._settings.getSetting("scene_card_custom_text", "")
+        self._updateBaseUrl = self._settings.getSetting("update_base_url", "")
         # Scene card active state is transient; never auto-start with a card showing.
         self._sceneCardActive = ""
 
@@ -1710,6 +1844,7 @@ class Plugin:
         self._settings.setSetting("overlay_logo_position", self._overlayLogoPosition)
         self._settings.setSetting("record_enabled", self._recordEnabled)
         self._settings.setSetting("scene_card_custom_text", self._sceneCardCustomText)
+        self._settings.setSetting("update_base_url", self._updateBaseUrl)
         return
 
     async def _main(self):

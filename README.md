@@ -111,12 +111,20 @@ flowchart LR
    YOLLA_SECRET=<bucket key secret>
    YOLLA_PUBLIC_URL=https://em-decky-streamer.storage.<your-domain>
    ```
-3. Install the on-device updater once: `make install-deck-updater`. It drops a systemd
-   user timer that checks the bucket ~2 min after boot and every 30 min, and — when the
-   published commit changes — downloads the zip, installs it, and restarts Decky.
-   For unattended restarts, add the passwordless-sudo rule the installer prints.
+3. The published build **bakes in** the public URL (`YOLLA_PUBLIC_URL`), so the installed
+   plugin knows where to pull updates from.
 
-**Every release after that:** just `make publish`. The Deck picks it up on its next check.
+**Then updating is a button.** Open the plugin → **Updates** → **Check for Updates**, and if
+one is available, **Update & Reload**. It downloads the latest zip from your bucket, swaps it
+in, and reloads the plugin — no SSH, no reinstall. (If your Decky build can't hot-reload, it
+asks you to restart Steam to finish.)
+
+**Every release:** just `make publish`. The plugin picks it up the next time you tap *Check
+for Updates*.
+
+_Optional — fully hands-off:_ `make install-deck-updater` drops a systemd user timer that
+checks the bucket ~2 min after boot and every 30 min and installs updates automatically.
+For unattended restarts, add the passwordless-sudo rule the installer prints.
 
 ---
 

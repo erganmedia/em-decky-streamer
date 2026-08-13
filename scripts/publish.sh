@@ -23,7 +23,8 @@ ZIP="tmp/em-decky-streamer.zip"
 MANIFEST="tmp/version.json"
 
 echo "+ building plugin (make zip-full)"
-make zip-full >/dev/null
+# Bake the public bucket URL into the build so the installed plugin self-updates.
+EMDS_UPDATE_BASE_URL="${YOLLA_PUBLIC_URL:-}" make zip-full >/dev/null
 
 VERSION="$(node -p "require('./package.json').version" 2>/dev/null || echo "0.0.0")"
 COMMIT="$(git rev-parse HEAD 2>/dev/null || echo unknown)"

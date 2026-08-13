@@ -123,6 +123,7 @@ zip: ## Create a zip file for sideloading via Decky (frontend only, uses system 
 	@cp ./settings.py ./tmp/zip/em-decky-streamer/
 	@cp ./plugin.json ./tmp/zip/em-decky-streamer/
 	@cp ./package.json ./tmp/zip/em-decky-streamer/
+	@bash scripts/write-build-info.sh ./tmp/zip/em-decky-streamer
 	@cd ./tmp/zip && zip -r ../em-decky-streamer.zip em-decky-streamer
 	@echo -e "\n\033[0;32m✓ Created: tmp/em-decky-streamer.zip\033[0m"
 	@echo -e "Upload this to your Steam Deck via Decky's settings menu\n"
@@ -138,6 +139,7 @@ zip-full: ## Create a zip with bundled GStreamer libs (requires Docker)
 	@cp ./settings.py ./tmp/zip/em-decky-streamer/
 	@cp ./plugin.json ./tmp/zip/em-decky-streamer/
 	@cp ./package.json ./tmp/zip/em-decky-streamer/
+	@bash scripts/write-build-info.sh ./tmp/zip/em-decky-streamer
 	@cd ./tmp/zip && zip -r ../em-decky-streamer.zip em-decky-streamer
 	@echo -e "\n\033[0;32m✓ Created: tmp/em-decky-streamer.zip (with bundled GStreamer)\033[0m"
 	@echo -e "Upload this to your Steam Deck via Decky's settings menu\n"

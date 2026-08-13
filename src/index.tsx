@@ -109,6 +109,18 @@ const SCENE_CARD_OPTIONS: DropdownOption[] = [
   { data: "custom", label: "Custom Text" } as SingleDropdownOption
 ];
 
+// Plugin name, as registered with Decky (matches plugin.json "name").
+const PLUGIN_NAME = "EM Decky Streamer";
+
+interface UpdateInfo {
+  configured: boolean;
+  base_url: string;
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  error: string;
+}
+
 // Helper function to safely get an option from the list, always returning a valid option
 const getSelectedOption = <T,>(options: DropdownOption[], value: T | null | undefined): DropdownOption => {
   if (value === null || value === undefined) {
@@ -210,6 +222,10 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
   const [recordingEnabled, setRecordingEnabled] = useState(false);
   const [sceneCard, setSceneCard] = useState("");
   const [sceneCardCustomText, setSceneCardCustomText] = useState("");
+
+  // Self-update
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
 
   // Build resolution options with dynamic native label
   const getResolutionOptions = (): DropdownOption[] => {
@@ -345,6 +361,12 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
       setSceneCard(sc.result as string || "");
       const scText = await serverAPI.callPluginMethod('get_scene_card_custom_text', {});
       setSceneCardCustomText(scText.result as string || "");
+
+      // Load current/available version (best-effort; network call).
+      try {
+        const upd = await serverAPI.callPluginMethod('get_update_info', {});
+        setUpdateInfo(JSON.parse(upd.result as string) as UpdateInfo);
+      } catch { /* ignore */ }
     } finally {
       setIsLoading(false);
     }
@@ -519,6 +541,48 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
       logic.notify("Keys Imported", 2500, result.message);
     } else {
       logic.notify("Import", 5000, result.message);
+    }
+  };
+
+  const checkForUpdates = async () => {
+    setUpdateBusy(true);
+    try {
+      const resp = await serverAPI.callPluginMethod('get_update_info', {});
+      const info = JSON.parse(resp.result as string) as UpdateInfo;
+      setUpdateInfo(info);
+      return info;
+    } catch {
+      return null;
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const runUpdate = async () => {
+    setUpdateBusy(true);
+    try {
+      const resp = await serverAPI.callPluginMethod('update_plugin', {});
+      const res = JSON.parse(resp.result as string) as { ok: boolean; message: string; version: string };
+      if (!res.ok) {
+        logic.notify("Update Failed", 4000, res.message);
+        return;
+      }
+      logic.notify("Update Installed", 3000, `Reloading ${res.version ? "v" + res.version : "plugin"}…`);
+      // Prefer Decky's native hot-reload (no root); fall back to a Decky restart.
+      // Decky injects DeckyPluginLoader at runtime; it isn't in the lib's types.
+      const loader = (window as unknown as {
+        DeckyPluginLoader?: { importPlugin?: (name: string) => Promise<void> };
+      }).DeckyPluginLoader;
+      if (loader?.importPlugin) {
+        try {
+          await loader.importPlugin(PLUGIN_NAME);
+          return;
+        } catch { /* fall through to restart */ }
+      }
+      await serverAPI.callPluginMethod('request_restart', {});
+      logic.notify("Restarting Decky", 4000, "Finishing update…");
+    } finally {
+      setUpdateBusy(false);
     }
   };
 
@@ -1160,6 +1224,91 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
         <PanelSectionRow>
           <div style={{ fontSize: '12px', color: '#888' }}>
             Switches a full-screen card on/off live (brief reconnect when toggled while streaming)
+          </div>
+        </PanelSectionRow>
+      </PanelSection>
+
+      <PanelSection title="Updates">
+        <PanelSectionRow>
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            {updateInfo?.current_version
+              ? `Installed: v${updateInfo.current_version}`
+              : "Installed version unknown"}
+            {updateInfo?.update_available && updateInfo.latest_version
+              ? ` → available: v${updateInfo.latest_version}`
+              : ""}
+          </div>
+        </PanelSectionRow>
+
+        {updateInfo && !updateInfo.configured && (
+          <PanelSectionRow>
+            <div style={{ fontSize: '12px', color: '#ffaa00' }}>
+              No update source set. Tap below to enter your bucket URL
+              (e.g. https://em-decky-streamer.storage.your-domain).
+            </div>
+          </PanelSectionRow>
+        )}
+
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={updateBusy}
+            onClick={async () => {
+              const info = await checkForUpdates();
+              if (info && !info.error) {
+                logic.notify(
+                  info.update_available ? "Update Available" : "Up To Date",
+                  2500,
+                  info.update_available
+                    ? `v${info.latest_version} is ready to install`
+                    : `You're on the latest build`,
+                );
+              } else if (info?.error) {
+                logic.notify("Update Check", 4000, info.error);
+              }
+            }}
+          >
+            {updateBusy ? "⏳ Working…" : "Check for Updates"}
+          </ButtonItem>
+        </PanelSectionRow>
+
+        {updateInfo?.update_available && (
+          <>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                disabled={updateBusy || isStreaming}
+                onClick={runUpdate}
+              >
+                {isStreaming ? "Stop stream to update" : `Update & Reload${updateInfo.latest_version ? " (v" + updateInfo.latest_version + ")" : ""}`}
+              </ButtonItem>
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <div style={{ fontSize: '12px', color: '#888' }}>
+                Downloads the latest build and reloads the plugin. If it doesn't
+                come back on its own, fully restart Steam.
+              </div>
+            </PanelSectionRow>
+          </>
+        )}
+
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={updateBusy}
+            onClick={() => {
+              showTextInputModal("Update Source URL", updateInfo?.base_url || "", async (value) => {
+                await serverAPI.callPluginMethod('set_update_base_url', { url: value });
+                await checkForUpdates();
+              });
+            }}
+          >
+            Set Update Source
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            Usually auto-configured from the published build; override here if needed.
           </div>
         </PanelSectionRow>
       </PanelSection>
