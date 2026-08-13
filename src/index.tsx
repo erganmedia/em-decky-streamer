@@ -274,6 +274,7 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
     closeModal?: () => void;
   }) => {
     const [value, setValue] = useState(currentValue);
+    const [reveal, setReveal] = useState(false);
     
     return (
       <ConfirmModal
@@ -290,9 +291,16 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
           <TextField
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            bIsPassword={isPassword}
+            bIsPassword={isPassword && !reveal}
             focusOnMount={true}
           />
+          {isPassword && (
+            <ToggleField
+              label="Reveal key"
+              checked={reveal}
+              onChange={(e) => setReveal(e)}
+            />
+          )}
         </div>
       </ConfirmModal>
     );
@@ -376,13 +384,37 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
     return effectiveUrl.length > 0 && streamKey.length > 0;
   };
 
-  const handlePlatformChange = (platform: string) => {
+  const handlePlatformChange = async (platform: string) => {
     setSelectedPlatform(platform);
-    serverAPI.callPluginMethod('set_platform', { platform });
+    await serverAPI.callPluginMethod('set_platform', { platform });
     // Update the effective RTMP URL on the backend
     const url = STREAMING_PLATFORMS[platform as keyof typeof STREAMING_PLATFORMS]?.url || "";
     if (platform !== "custom") {
       serverAPI.callPluginMethod('set_rtmp_url', { rtmp_url: url });
+    }
+    // Show the key stored for the newly selected platform (masked).
+    const keyResp = await serverAPI.callPluginMethod('get_stream_key', {});
+    setStreamKey(keyResp.result as string || "");
+  };
+
+  const importKeysFromFile = async () => {
+    const resp = await serverAPI.callPluginMethod('import_keys_from_file', {});
+    let result: { ok: boolean; imported: string[]; message: string; path: string };
+    try {
+      result = JSON.parse(resp.result as string);
+    } catch {
+      logic.notify("Import Failed", 3000, "Could not read import result");
+      return;
+    }
+    if (result.ok) {
+      // Refresh key display for the current platform and custom URL.
+      const keyResp = await serverAPI.callPluginMethod('get_stream_key', {});
+      setStreamKey(keyResp.result as string || "");
+      const customResp = await serverAPI.callPluginMethod('get_custom_rtmp_url', {});
+      setCustomRtmpUrl(customResp.result as string || "");
+      logic.notify("Keys Imported", 2500, result.message);
+    } else {
+      logic.notify("Import", 5000, result.message);
     }
   };
 
@@ -432,7 +464,7 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
   if (isLoading) {
     return (
       <div>
-        <PanelSection title="Decky Streamer">
+        <PanelSection title="EM Decky Streamer">
           <PanelSectionRow>
             <div style={{ textAlign: 'center', padding: '20px' }}>
               Loading settings...
@@ -518,10 +550,14 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
           <ButtonItem
             layout="below"
             disabled={isStreaming}
-            onClick={() => {
-              showTextInputModal("Stream Key", streamKey, async (value) => {
-                setStreamKey(value);
+            onClick={async () => {
+              // Prefill with the real key for the current platform so it can be edited/verified.
+              const resp = await serverAPI.callPluginMethod('get_stream_key', { reveal: true });
+              const realKey = resp.result as string || "";
+              showTextInputModal("Stream Key", realKey, async (value) => {
                 await serverAPI.callPluginMethod('set_stream_key', { stream_key: value });
+                const masked = await serverAPI.callPluginMethod('get_stream_key', {});
+                setStreamKey(masked.result as string || "");
               }, true);
             }}
           >
@@ -530,7 +566,21 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
         </PanelSectionRow>
         <PanelSectionRow>
           <div style={{ fontSize: '12px', color: '#888' }}>
-            Get this from your streaming platform's dashboard
+            Stored per platform — {getSelectedOption(PLATFORM_OPTIONS, selectedPlatform).label as string} key. Get it from your platform's dashboard.
+          </div>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            disabled={isStreaming}
+            onClick={importKeysFromFile}
+          >
+            Import Keys From File
+          </ButtonItem>
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            A template is created at ~/homebrew/data/em-decky-streamer/stream_keys.json on install. Edit it in Desktop Mode, then tap to import.
           </div>
         </PanelSectionRow>
 
@@ -764,7 +814,7 @@ export default definePlugin((serverApi: ServerAPI) => {
   const logic = new DeckyStreamerLogic(serverApi);
 
   return {
-    title: <div className={staticClasses.Title}>Decky Streamer</div>,
+    title: <div className={staticClasses.Title}>EM Decky Streamer</div>,
     content: <DeckyStreamer serverAPI={serverApi} logic={logic} />,
     icon: <FaBroadcastTower />,
     onDismount() {

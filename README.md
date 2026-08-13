@@ -1,4 +1,4 @@
-# Decky Streamer
+# EM Decky Streamer
 
 A Decky Loader plugin for streaming Steam Deck gameplay to RTMP endpoints like Twitch, YouTube Live, Kick, and other streaming platforms.
 
@@ -7,6 +7,8 @@ Based on [decky-recorder-fork](https://github.com/SDH-Stewardship/decky-recorder
 ## Features
 
 - **Platform Presets**: One-click setup for Twitch, YouTube, Kick, Facebook, or custom RTMP servers
+- **Per-platform stream keys**: each platform stores its own key; switching platforms
+  swaps the key automatically. Reveal toggle to verify entry, plus bulk import from a file
 - **Hardware-accelerated H.264 encoding** using VAAPI for efficient streaming
 - **Configurable video settings**:
   - Bitrate: 1000-8000 kbps
@@ -86,7 +88,9 @@ make it
 
 3. Configure your stream settings:
    - **Platform**: Select your streaming platform (Twitch, YouTube, etc.) or "Custom" for other RTMP servers
-   - **Stream Key**: Your secret stream key from your streaming platform's dashboard
+   - **Stream Key**: Your secret stream key from your platform's dashboard.
+     Keys are stored **per platform**, so switching platforms shows that platform's
+     own key. Tap the key field and toggle **Reveal key** to check what you typed.
    - **Video Bitrate**: Higher = better quality but more bandwidth
      - 4500 kbps recommended for 720p60
      - 6000 kbps recommended for 1080p60
@@ -99,6 +103,33 @@ make it
    - **B-Frames**: Improves compression quality but adds slight latency
 
 5. Press "Start Streaming" to go live!
+
+## Managing Stream Keys
+
+Each platform keeps its own stream key, so you can set up Twitch, YouTube, Kick, etc.
+once and switch between them without re-entering keys.
+
+### Import keys from a file
+
+Typing long keys on the virtual keyboard in Game Mode is painful. The plugin creates a
+template file on first install so you can fill it in from Desktop Mode (real keyboard +
+clipboard) and import it — no need to create the file yourself.
+
+1. On first run the plugin writes `~/homebrew/data/em-decky-streamer/stream_keys.json`:
+   ```json
+   {
+     "twitch": "live_xxxxxxxx",
+     "youtube": "xxxx-xxxx-xxxx-xxxx",
+     "kick": "xxxxxxxx",
+     "facebook": "FB-xxxxxxxx",
+     "custom": "xxxxxxxx",
+     "custom_rtmp_url": "rtmp://your.server/app"
+   }
+   ```
+   Fill in only the platforms you use; leave the rest blank (blank values are ignored).
+   `custom_rtmp_url` is optional. Your edits are never overwritten.
+2. In the plugin, tap **Import Keys From File**.
+3. Keys are merged into your per-platform storage and saved.
 
 ## Platform RTMP URLs
 
