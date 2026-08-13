@@ -464,7 +464,7 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
   if (isLoading) {
     return (
       <div>
-        <PanelSection title="Decky Streamer">
+        <PanelSection title="EM Decky Streamer">
           <PanelSectionRow>
             <div style={{ textAlign: 'center', padding: '20px' }}>
               Loading settings...
@@ -580,7 +580,7 @@ const DeckyStreamer: VFC<{ serverAPI: ServerAPI, logic: DeckyStreamerLogic }> = 
         </PanelSectionRow>
         <PanelSectionRow>
           <div style={{ fontSize: '12px', color: '#888' }}>
-            Reads ~/homebrew/data/decky-streamer/stream_keys.json (edit it in Desktop Mode). Example: {"{"}"twitch": "...", "youtube": "..."{"}"}
+            A template is created at ~/homebrew/data/em-decky-streamer/stream_keys.json on install. Edit it in Desktop Mode, then tap to import.
           </div>
         </PanelSectionRow>
 
@@ -814,7 +814,7 @@ export default definePlugin((serverApi: ServerAPI) => {
   const logic = new DeckyStreamerLogic(serverApi);
 
   return {
-    title: <div className={staticClasses.Title}>Decky Streamer</div>,
+    title: <div className={staticClasses.Title}>EM Decky Streamer</div>,
     content: <DeckyStreamer serverAPI={serverApi} logic={logic} />,
     icon: <FaBroadcastTower />,
     onDismount() {

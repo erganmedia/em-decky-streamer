@@ -1046,6 +1046,38 @@ class Plugin:
         self._streamKeys[self._platform] = stream_key
         await Plugin.saveConfig(self)
 
+    def _stream_keys_path(self):
+        return os.path.join(decky_plugin.DECKY_PLUGIN_RUNTIME_DIR, "stream_keys.json")
+
+    async def ensure_stream_keys_template(self):
+        """Create a ready-to-edit stream_keys.json template on first run.
+
+        Never overwrites an existing file. Returns the path either way.
+        """
+        path = Plugin._stream_keys_path(self)
+        if os.path.exists(path):
+            return path
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            template = {
+                "_comment": (
+                    "Fill in the stream keys you use, then tap 'Import Keys From File' "
+                    "in EM Decky Streamer. Delete platforms you don't need. Blank values are ignored."
+                ),
+                "twitch": "",
+                "youtube": "",
+                "kick": "",
+                "facebook": "",
+                "custom": "",
+                "custom_rtmp_url": "",
+            }
+            with open(path, "w") as f:
+                json.dump(template, f, indent=2)
+            logger.info(f"Created stream keys template at {path}")
+        except Exception as e:
+            logger.warning(f"Could not create stream keys template: {e}")
+        return path
+
     async def import_keys_from_file(self):
         """Import per-platform stream keys from a user-editable JSON file.
 
@@ -1053,8 +1085,7 @@ class Plugin:
         Accepts either a flat object {"twitch": "...", ...} or a wrapper
         {"stream_keys": {...}, "custom_rtmp_url": "..."}.
         """
-        data_dir = decky_plugin.DECKY_PLUGIN_RUNTIME_DIR
-        path = os.path.join(data_dir, "stream_keys.json")
+        path = Plugin._stream_keys_path(self)
         result = {"ok": False, "imported": [], "message": "", "path": path}
 
         if not os.path.exists(path):
@@ -1198,6 +1229,7 @@ class Plugin:
         loop = asyncio.get_event_loop()
         self._watchdog_task = loop.create_task(Plugin.watchdog(self))
         await Plugin.loadConfig(self)
+        await Plugin.ensure_stream_keys_template(self)
         return
 
     async def _unload(self):

@@ -1,4 +1,4 @@
-# Decky Streamer
+# EM Decky Streamer
 
 A Decky Loader plugin for streaming Steam Deck gameplay to RTMP endpoints like Twitch, YouTube Live, Kick, and other streaming platforms.
 
@@ -111,10 +111,11 @@ once and switch between them without re-entering keys.
 
 ### Import keys from a file
 
-Typing long keys on the virtual keyboard in Game Mode is painful. Instead, create a
-JSON file in Desktop Mode (where you have a real keyboard and clipboard) and import it:
+Typing long keys on the virtual keyboard in Game Mode is painful. The plugin creates a
+template file on first install so you can fill it in from Desktop Mode (real keyboard +
+clipboard) and import it — no need to create the file yourself.
 
-1. Create `~/homebrew/data/decky-streamer/stream_keys.json`:
+1. On first run the plugin writes `~/homebrew/data/em-decky-streamer/stream_keys.json`:
    ```json
    {
      "twitch": "live_xxxxxxxx",
@@ -125,7 +126,8 @@ JSON file in Desktop Mode (where you have a real keyboard and clipboard) and imp
      "custom_rtmp_url": "rtmp://your.server/app"
    }
    ```
-   Include only the platforms you use. `custom_rtmp_url` is optional.
+   Fill in only the platforms you use; leave the rest blank (blank values are ignored).
+   `custom_rtmp_url` is optional. Your edits are never overwritten.
 2. In the plugin, tap **Import Keys From File**.
 3. Keys are merged into your per-platform storage and saved.
 

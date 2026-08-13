@@ -1,6 +1,6 @@
 {
-  "name": "Decky Streamer",
-  "author": "Deamos",
+  "name": "EM Decky Streamer",
+  "author": "erganmedia",
   "flags": ["debug"],
   "publish": {
     "tags": ["Streaming", "Capture"],

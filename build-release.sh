@@ -53,25 +53,25 @@ echo -e "${GREEN}Frontend build complete!${NC}"
 # Step 4: Package plugin
 echo -e "\n${GREEN}[4/4] Packaging plugin...${NC}"
 rm -rf tmp/
-mkdir -p tmp/decky-streamer
+mkdir -p tmp/em-decky-streamer
 
-cp -r dist tmp/decky-streamer/
-cp -r backend/out tmp/decky-streamer/bin
-cp main.py settings.py plugin.json package.json tmp/decky-streamer/
+cp -r dist tmp/em-decky-streamer/
+cp -r backend/out tmp/em-decky-streamer/bin
+cp main.py settings.py plugin.json package.json tmp/em-decky-streamer/
 
 cd tmp
-zip -r ../decky-streamer.zip decky-streamer
+zip -r ../em-decky-streamer.zip em-decky-streamer
 cd "$SCRIPT_DIR"
 
 # Clean up
 rm -rf tmp/
 
 # Show result
-ZIP_SIZE=$(du -h decky-streamer.zip | cut -f1)
+ZIP_SIZE=$(du -h em-decky-streamer.zip | cut -f1)
 echo -e "\n${GREEN}=== Build Complete! ===${NC}"
-echo -e "Output: ${YELLOW}decky-streamer.zip${NC} (${ZIP_SIZE})"
+echo -e "Output: ${YELLOW}em-decky-streamer.zip${NC} (${ZIP_SIZE})"
 echo -e "Version: ${YELLOW}${VERSION}${NC}"
 echo -e "\nTo install on Steam Deck:"
-echo "  1. Copy decky-streamer.zip to your Steam Deck"
-echo "  2. Extract and copy the 'decky-streamer' folder to ~/homebrew/plugins/"
+echo "  1. Copy em-decky-streamer.zip to your Steam Deck"
+echo "  2. Extract and copy the 'em-decky-streamer' folder to ~/homebrew/plugins/"
 echo "  3. Restart Decky Loader or reboot"
