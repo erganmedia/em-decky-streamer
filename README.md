@@ -28,13 +28,6 @@ overlays, scene cards, and local recording — all from the Decky Quick Access m
 - 👁️ **Reveal toggle** — verify a long key instead of typing it blind
 - 📄 **Import from file** — fill keys in Desktop Mode and import; a template is created for you on first run
 
-**On-screen extras**
-- 📷 **Webcam picture-in-picture** — drop a USB webcam into any corner (device / corner / size)
-- 🅰️ **Text overlay** — title, social handle, or message (corner + size)
-- ⏲️ **Timer overlay** — stream-elapsed timer or wall clock
-- 🖼️ **Logo / watermark** — a PNG in any corner
-- 🎬 **Scene cards** — flip to a full-screen *Be Right Back / Starting Soon / Ending / Custom* card **live**, without ending the stream
-
 **Recording & audio**
 - 💾 **Local recording** — save an MKV copy while streaming (reuses the stream's encode; survives an abrupt shutdown)
 - 🎙️ **Microphone** with echo cancellation and **bundled** enhanced noise suppression
@@ -162,23 +155,6 @@ freely. Tap the key field and flip **Reveal key** to check what you entered.
 Fill in only the platforms you use; blanks are ignored, `custom_rtmp_url` is optional, and
 your edits are never overwritten.
 
-### 📷 Webcam (picture-in-picture)
-
-Plug the webcam in **before** starting, enable it, then choose the **device**
-(or leave on *Auto*), **corner**, and **size**. Applies at stream start.
-
-### 🅰️ Overlays
-
-Enable any combination of **Text**, **Timer** (elapsed or wall clock), and **Logo**, each
-with a corner. For the logo, drop a PNG at
-`~/homebrew/data/em-decky-streamer/logo.png` in Desktop Mode. Overlays apply at stream start.
-
-### 🎬 Scene cards
-
-Switch to a full-screen **Be Right Back / Starting Soon / Ending / Custom** card — or back
-to **Off (Live Gameplay)** — at any time. Toggling while live briefly restarts the pipeline,
-so viewers see a short reconnect. Perfect for opening, intermissions, and outros.
-
 ### 💾 Recording
 
 Toggle **Save recording while streaming** to keep a local **MKV** in
@@ -245,15 +221,6 @@ can't stall the live stream. If it persists:
 
 - Lower the video bitrate, drop to 720p, or use 30 fps
 - Close other network-heavy apps
-</details>
-
-<details>
-<summary><b>Webcam not showing</b></summary>
-
-- Plug it in **before** starting the stream
-- Re-open the device dropdown to refresh, or leave it on *Auto*
-- Some webcams expose several `/dev/video*` nodes — pick the one that previews correctly
-- Overlays add some CPU load; if you see dropped frames, use a smaller size / 720p / 30 fps
 </details>
 
 <details>

@@ -303,127 +303,6 @@ def detect_display_resolution():
     return {"width": 1280, "height": 800, "display": "default"}
 
 
-# Webcam overlay size as a fraction of the output width (16:9 overlay).
-WEBCAM_SIZE_FRACTIONS = {
-    "small": 0.18,
-    "medium": 0.25,
-    "large": 0.33,
-}
-
-WEBCAM_POSITIONS = ("top-left", "top-right", "bottom-left", "bottom-right")
-
-
-def _even(n):
-    """Round to nearest even int (required by many YUV formats / encoders)."""
-    n = int(round(n))
-    return n - (n % 2)
-
-
-def list_webcam_devices():
-    """Enumerate v4l2 video-capture devices.
-
-    Prefers `gst-device-monitor-1.0 Video/Source` (reports true capture nodes with
-    friendly names); falls back to scanning /dev/video* + /sys names.
-    Returns a list of {"path": "/dev/videoN", "name": "..."}.
-    """
-    devices = []
-    seen = set()
-    try:
-        env = _streaming_env()
-        result = subprocess.run(
-            ["gst-device-monitor-1.0", "Video/Source"],
-            env=env, capture_output=True, text=True, timeout=8,
-        )
-        current_name = ""
-        for raw in result.stdout.splitlines():
-            line = raw.strip()
-            if line.startswith("Device found:"):
-                current_name = ""
-            elif line.startswith("name  :") or line.startswith("name :"):
-                current_name = line.split(":", 1)[1].strip()
-            elif "device.path" in line and "=" in line:
-                path = line.split("=", 1)[1].strip()
-                if path.startswith("/dev/video") and path not in seen:
-                    seen.add(path)
-                    devices.append({"path": path, "name": current_name or path})
-    except Exception as e:
-        logger.debug(f"gst-device-monitor webcam enumeration failed: {e}")
-
-    if not devices:
-        # Fallback: scan sysfs for capture-capable nodes.
-        try:
-            import glob as _glob
-            for node in sorted(_glob.glob("/dev/video*")):
-                dev_name = os.path.basename(node)
-                sys_name_path = f"/sys/class/video4linux/{dev_name}/name"
-                friendly = dev_name
-                try:
-                    with open(sys_name_path) as f:
-                        friendly = f.read().strip() or dev_name
-                except Exception:
-                    pass
-                if node not in seen:
-                    seen.add(node)
-                    devices.append({"path": node, "name": friendly})
-        except Exception as e:
-            logger.debug(f"sysfs webcam enumeration failed: {e}")
-
-    return devices
-
-
-def compute_webcam_overlay(out_width, out_height, size, position):
-    """Return (xpos, ypos, width, height) for the webcam overlay in output-pixel coords."""
-    frac = WEBCAM_SIZE_FRACTIONS.get(size, WEBCAM_SIZE_FRACTIONS["medium"])
-    ow = _even(out_width * frac)
-    oh = _even(ow * 9 / 16)
-    margin = _even(out_width * 0.025)
-    if position not in WEBCAM_POSITIONS:
-        position = "bottom-right"
-    right = _even(out_width - ow - margin)
-    bottom = _even(out_height - oh - margin)
-    coords = {
-        "top-left": (margin, margin),
-        "top-right": (right, margin),
-        "bottom-left": (margin, bottom),
-        "bottom-right": (right, bottom),
-    }
-    xpos, ypos = coords[position]
-    return max(0, xpos), max(0, ypos), ow, oh
-
-
-# Scene card presets: id -> default full-screen text.
-SCENE_CARDS = {
-    "brb": "Be Right Back",
-    "starting": "Starting Soon",
-    "ending": "Thanks for Watching",
-}
-
-# Overlay font size as a fraction of output height.
-_OVERLAY_FONT_FRACTIONS = {"small": 0.035, "medium": 0.05, "large": 0.075}
-
-
-def _gst_quote(text):
-    """Quote arbitrary text for a shell(single) -> gst-launch(double) command.
-
-    Strips characters that would break either quoting layer, then wraps as
-    '"..."' so the double quotes survive to gst-launch as one property value.
-    """
-    for c in ('"', "'", "\\", "`", "$"):
-        text = text.replace(c, "")
-    return f"'\"{text}\"'"
-
-
-def _overlay_alignment(position):
-    """Map a corner position to (valignment, halignment) for text/clock overlays."""
-    va = "top" if position.startswith("top") else "bottom"
-    ha = "left" if position.endswith("left") else "right"
-    return va, ha
-
-
-def _overlay_font_px(size, out_height):
-    return max(18, int(out_height * _OVERLAY_FONT_FRACTIONS.get(size, 0.05)))
-
-
 class Plugin:
     _streaming_process = None
     _platform: str = "twitch"  # twitch, youtube, kick, facebook, custom
@@ -446,27 +325,9 @@ class Plugin:
     _framerate: int = 60
     _keyframeInterval: int = 0  # 0 = use encoder default (typically 30), otherwise specific value
     _bframes: int = 0  # 0 = use encoder default, otherwise specific value (0-3)
-    _webcamEnabled: bool = False
-    _webcamDevice: str = ""  # v4l2 device path (e.g. /dev/video0); "" = auto-select first capture device
-    _webcamPosition: str = "bottom-right"  # top-left, top-right, bottom-left, bottom-right
-    _webcamSize: str = "medium"  # small, medium, large (fraction of output width)
-    _webcamFramerate: int = 30  # webcam capture/composite framerate
-    # Text/timer/logo overlays
-    _overlayTextEnabled: bool = False
-    _overlayText: str = ""
-    _overlayTextPosition: str = "top-left"  # top-left, top-right, bottom-left, bottom-right
-    _overlayTextSize: str = "medium"  # small, medium, large
-    _overlayTimerEnabled: bool = False
-    _overlayTimerMode: str = "elapsed"  # elapsed | clock
-    _overlayTimerPosition: str = "top-right"
-    _overlayLogoEnabled: bool = False
-    _overlayLogoPosition: str = "bottom-left"
     # Local recording while streaming
     _recordEnabled: bool = False
     _recordFilePath: str = ""  # populated when a recording is active
-    # Scene cards (BRB / Starting Soon / Ending / custom)
-    _sceneCardActive: str = ""  # "" = off; else brb|starting|ending|custom
-    _sceneCardCustomText: str = ""
     # Self-update
     _updateBaseUrl: str = ""  # override for the update source; else build_info.update_base_url
     _micEnabled: bool = False
@@ -630,101 +491,6 @@ class Plugin:
 
             await asyncio.sleep(2)
 
-    def _build_webcam_pipeline(self, out_w, out_h, fps):
-        """Build the webcam capture branch + compositor pad properties for PiP.
-
-        Returns {"padprops": str, "branch": str, "device": str} or None when the
-        webcam is disabled, no device is available, or required elements are missing.
-        """
-        if not self._webcamEnabled:
-            return None
-
-        if not _gst_has_element("compositor"):
-            logger.warning("Webcam overlay requested but 'compositor' element unavailable; streaming without webcam")
-            return None
-        if not _gst_has_element("v4l2src"):
-            logger.warning("Webcam overlay requested but 'v4l2src' element unavailable; streaming without webcam")
-            return None
-
-        device = self._webcamDevice
-        if not device:
-            available = list_webcam_devices()
-            if available:
-                device = available[0]["path"]
-        if not device or not os.path.exists(device):
-            logger.warning(f"Webcam overlay requested but no capture device found (configured='{self._webcamDevice}'); streaming without webcam")
-            return None
-
-        xpos, ypos, ow, oh = compute_webcam_overlay(out_w, out_h, self._webcamSize, self._webcamPosition)
-        wfps = max(1, min(int(self._webcamFramerate or 30), int(fps)))
-
-        logger.info(
-            f"[stream:{self._stream_session_id}] webcam overlay device={device} "
-            f"pos={self._webcamPosition} size={self._webcamSize} "
-            f"rect={ow}x{oh}+{xpos}+{ypos} fps={wfps}"
-        )
-
-        padprops = (
-            f"sink_1::xpos={xpos} sink_1::ypos={ypos} "
-            f"sink_1::width={ow} sink_1::height={oh} sink_1::zorder=1"
-        )
-        # Leaky queue so a slow/misbehaving webcam can't stall the compositor.
-        branch = (
-            f"v4l2src device={device} do-timestamp=true ! decodebin ! "
-            f"videoconvert ! videoscale ! videorate ! "
-            f"video/x-raw,width={ow},height={oh},framerate={wfps}/1 ! "
-            f"queue max-size-buffers=8 leaky=downstream ! comp.sink_1"
-        )
-        return {"padprops": padprops, "branch": branch, "device": device}
-
-    def _build_overlay_chain(self, out_w, out_h):
-        """Return a ' ! '-joined chain of text/timer/logo overlay elements, or ''.
-
-        Applied to the final composited frame (after webcam PiP), before encode.
-        Each element is guarded by availability so a missing plugin degrades to a
-        no-op instead of failing the whole stream.
-        """
-        parts = []
-        if self._overlayTextEnabled and self._overlayText.strip() and _gst_has_element("textoverlay"):
-            va, ha = _overlay_alignment(self._overlayTextPosition)
-            px = _overlay_font_px(self._overlayTextSize, out_h)
-            parts.append(
-                f"textoverlay text={_gst_quote(self._overlayText.strip())} "
-                f"font-desc='Sans Bold {px}' valignment={va} halignment={ha} "
-                f"color=0xFFFFFFFF shaded-background=true"
-            )
-        if self._overlayTimerEnabled:
-            va, ha = _overlay_alignment(self._overlayTimerPosition)
-            px = _overlay_font_px("small", out_h)
-            if self._overlayTimerMode == "clock" and _gst_has_element("clockoverlay"):
-                parts.append(
-                    f"clockoverlay time-format='%H:%M' font-desc='Sans Bold {px}' "
-                    f"valignment={va} halignment={ha} shaded-background=true"
-                )
-            elif _gst_has_element("timeoverlay"):
-                parts.append(
-                    f"timeoverlay font-desc='Sans Bold {px}' "
-                    f"valignment={va} halignment={ha} shaded-background=true"
-                )
-        if self._overlayLogoEnabled and _gst_has_element("gdkpixbufoverlay"):
-            logo = os.path.join(decky_plugin.DECKY_PLUGIN_RUNTIME_DIR, "logo.png")
-            if os.path.exists(logo):
-                rx = 0 if self._overlayLogoPosition.endswith("left") else 1
-                ry = 0 if self._overlayLogoPosition.startswith("top") else 1
-                parts.append(f'gdkpixbufoverlay location="{logo}" relative-x={rx} relative-y={ry}')
-            else:
-                logger.warning(f"Logo overlay enabled but {logo} not found; skipping")
-        return " ! ".join(parts)
-
-    def _active_scene_card_text(self):
-        """Return the full-screen text for the active scene card, or None if off."""
-        card = self._sceneCardActive
-        if not card:
-            return None
-        if card == "custom":
-            return self._sceneCardCustomText.strip() or SCENE_CARDS["brb"]
-        return SCENE_CARDS.get(card)
-
     def _recording_dir(self):
         base = os.path.join(decky_plugin.DECKY_USER_HOME, "Videos")
         if os.path.isdir(base):
@@ -864,14 +630,6 @@ class Plugin:
             if capture_backend == "ximagesrc":
                 video_source = "ximagesrc use-damage=0 show-pointer=false do-timestamp=true"
 
-            # Determine output resolution (for overlay/webcam geometry and scene-card caps).
-            if scale_caps:
-                _preset = RESOLUTION_PRESETS.get(self._resolution, RESOLUTION_PRESETS["720p"])
-                out_w, out_h = _preset["width"], _preset["height"]
-            else:
-                _res = detect_display_resolution()
-                out_w, out_h = _res["width"], _res["height"]
-
             # Optional local recording (MKV, resilient to abrupt stop). Shares the single
             # hardware encode via a tee; audio is teed too (in the audio section below).
             self._recordFilePath = ""
@@ -910,22 +668,8 @@ class Plugin:
 
             game_queue = "queue max-size-buffers=120 max-size-bytes=0 max-size-time=0"
 
-            # Source: normal game capture, or a full-screen scene card when active.
-            scene_text = Plugin._active_scene_card_text(self)
-            if scene_text is not None:
-                card_caps = (
-                    f"{scale_caps},framerate={effective_fps}/1" if scale_caps
-                    else f"video/x-raw,width={out_w},height={out_h},framerate={effective_fps}/1"
-                )
-                card_px = max(24, int(out_h * 0.09))
-                source_segment = (
-                    f"videotestsrc is-live=true pattern=solid-color foreground-color=0xFF101418 ! "
-                    f"videoconvert ! {card_caps} ! "
-                    f"textoverlay text={_gst_quote(scene_text)} font-desc='Sans Bold {card_px}' "
-                    f"valignment=center halignment=center color=0xFFFFFFFF"
-                )
-                logger.info(f"[stream:{self._stream_session_id}] scene card active: {self._sceneCardActive}")
-            elif scale_caps:
+            # Game capture producing raw frames at the target resolution/framerate.
+            if scale_caps:
                 source_segment = (
                     f"{video_source} ! "
                     f"videoconvert ! videoscale ! videorate ! {scale_caps},framerate={effective_fps}/1"
@@ -935,23 +679,7 @@ class Plugin:
                     f"{video_source} ! videoconvert ! videorate ! {framerate_caps}"
                 )
 
-            # Text/timer/logo overlays applied to the final composited frame.
-            overlay_chain = Plugin._build_overlay_chain(self, out_w, out_h)
-            overlay_seg = f"{overlay_chain} ! " if overlay_chain else ""
-
-            webcam = Plugin._build_webcam_pipeline(self, out_w, out_h, effective_fps)
-
-            if webcam:
-                # Picture-in-picture: composite the webcam over the source feed, then overlays.
-                video_pipeline = (
-                    f"compositor name=comp background=black {webcam['padprops']} ! "
-                    f"video/x-raw,framerate={effective_fps}/1 ! videoconvert ! "
-                    f"{overlay_seg}{game_queue} ! {sink_chain} "
-                    f"{source_segment} ! {game_queue} ! comp.sink_0 "
-                    f"{webcam['branch']}"
-                )
-            else:
-                video_pipeline = f"{source_segment} ! {overlay_seg}{game_queue} ! {sink_chain}"
+            video_pipeline = f"{source_segment} ! {game_queue} ! {sink_chain}"
 
             cmd = f"{start_command} {video_pipeline}"
 
@@ -1500,102 +1228,6 @@ class Plugin:
         self._bframes = int(bframes)
         await Plugin.saveConfig(self)
 
-    # Webcam / picture-in-picture overlay
-    async def is_webcam_enabled(self):
-        return self._webcamEnabled
-
-    async def set_webcam_enabled(self, enabled: bool):
-        logger.debug(f"Setting webcam enabled: {enabled}")
-        self._webcamEnabled = bool(enabled)
-        await Plugin.saveConfig(self)
-
-    async def get_webcam_devices(self):
-        """Return JSON list of available webcams as [{data: path, label: name}]."""
-        devices = list_webcam_devices()
-        options = [{"data": "", "label": "Auto (first detected)"}]
-        for dev in devices:
-            options.append({"data": dev["path"], "label": dev["name"]})
-        return json.dumps(options)
-
-    async def get_webcam_device(self):
-        return self._webcamDevice
-
-    async def set_webcam_device(self, device: str):
-        self._webcamDevice = device or ""
-        await Plugin.saveConfig(self)
-
-    async def get_webcam_position(self):
-        return self._webcamPosition
-
-    async def set_webcam_position(self, position: str):
-        if position in WEBCAM_POSITIONS:
-            self._webcamPosition = position
-            await Plugin.saveConfig(self)
-
-    async def get_webcam_size(self):
-        return self._webcamSize
-
-    async def set_webcam_size(self, size: str):
-        if size in WEBCAM_SIZE_FRACTIONS:
-            self._webcamSize = size
-            await Plugin.saveConfig(self)
-
-    # Text / timer / logo overlays
-    async def get_overlay_settings(self):
-        return json.dumps({
-            "text_enabled": self._overlayTextEnabled,
-            "text": self._overlayText,
-            "text_position": self._overlayTextPosition,
-            "text_size": self._overlayTextSize,
-            "timer_enabled": self._overlayTimerEnabled,
-            "timer_mode": self._overlayTimerMode,
-            "timer_position": self._overlayTimerPosition,
-            "logo_enabled": self._overlayLogoEnabled,
-            "logo_position": self._overlayLogoPosition,
-            "logo_present": os.path.exists(os.path.join(decky_plugin.DECKY_PLUGIN_RUNTIME_DIR, "logo.png")),
-        })
-
-    async def set_overlay_text_enabled(self, enabled: bool):
-        self._overlayTextEnabled = bool(enabled)
-        await Plugin.saveConfig(self)
-
-    async def set_overlay_text(self, text: str):
-        self._overlayText = text or ""
-        await Plugin.saveConfig(self)
-
-    async def set_overlay_text_position(self, position: str):
-        if position in WEBCAM_POSITIONS:
-            self._overlayTextPosition = position
-            await Plugin.saveConfig(self)
-
-    async def set_overlay_text_size(self, size: str):
-        if size in _OVERLAY_FONT_FRACTIONS:
-            self._overlayTextSize = size
-            await Plugin.saveConfig(self)
-
-    async def set_overlay_timer_enabled(self, enabled: bool):
-        self._overlayTimerEnabled = bool(enabled)
-        await Plugin.saveConfig(self)
-
-    async def set_overlay_timer_mode(self, mode: str):
-        if mode in ("elapsed", "clock"):
-            self._overlayTimerMode = mode
-            await Plugin.saveConfig(self)
-
-    async def set_overlay_timer_position(self, position: str):
-        if position in WEBCAM_POSITIONS:
-            self._overlayTimerPosition = position
-            await Plugin.saveConfig(self)
-
-    async def set_overlay_logo_enabled(self, enabled: bool):
-        self._overlayLogoEnabled = bool(enabled)
-        await Plugin.saveConfig(self)
-
-    async def set_overlay_logo_position(self, position: str):
-        if position in WEBCAM_POSITIONS:
-            self._overlayLogoPosition = position
-            await Plugin.saveConfig(self)
-
     # Local recording
     async def is_recording_enabled(self):
         return self._recordEnabled
@@ -1612,30 +1244,6 @@ class Plugin:
             "path": self._recordFilePath,
             "dir": Plugin._recording_dir(self),
         })
-
-    # Scene cards
-    async def get_scene_card(self):
-        return self._sceneCardActive
-
-    async def get_scene_card_custom_text(self):
-        return self._sceneCardCustomText
-
-    async def set_scene_card_custom_text(self, text: str):
-        self._sceneCardCustomText = text or ""
-        await Plugin.saveConfig(self)
-
-    async def set_scene_card(self, card: str):
-        """Set the active scene card ("" = off) and restart the stream to apply it."""
-        if card and card != "custom" and card not in SCENE_CARDS:
-            return False
-        self._sceneCardActive = card or ""
-        await Plugin.saveConfig(self)
-        # Apply live by restarting the pipeline (brief RTMP reconnect).
-        if await Plugin.is_streaming(self, include_reconnect=False):
-            logger.info(f"Applying scene card '{self._sceneCardActive or 'off'}' via stream restart")
-            await Plugin.stop_streaming(self)
-            await Plugin.start_streaming(self)
-        return True
 
     # ---- Self-update (pull latest build from the bucket) ----
     def _build_info(self):
@@ -1792,25 +1400,8 @@ class Plugin:
         self._micEnabled = self._settings.getSetting("mic_enabled", False)
         self._micGain = self._settings.getSetting("mic_gain", 13.0)
         self._noiseReductionPercent = self._settings.getSetting("noise_reduction_percent", 50)
-        self._webcamEnabled = self._settings.getSetting("webcam_enabled", False)
-        self._webcamDevice = self._settings.getSetting("webcam_device", "")
-        self._webcamPosition = self._settings.getSetting("webcam_position", "bottom-right")
-        self._webcamSize = self._settings.getSetting("webcam_size", "medium")
-        self._webcamFramerate = self._settings.getSetting("webcam_framerate", 30)
-        self._overlayTextEnabled = self._settings.getSetting("overlay_text_enabled", False)
-        self._overlayText = self._settings.getSetting("overlay_text", "")
-        self._overlayTextPosition = self._settings.getSetting("overlay_text_position", "top-left")
-        self._overlayTextSize = self._settings.getSetting("overlay_text_size", "medium")
-        self._overlayTimerEnabled = self._settings.getSetting("overlay_timer_enabled", False)
-        self._overlayTimerMode = self._settings.getSetting("overlay_timer_mode", "elapsed")
-        self._overlayTimerPosition = self._settings.getSetting("overlay_timer_position", "top-right")
-        self._overlayLogoEnabled = self._settings.getSetting("overlay_logo_enabled", False)
-        self._overlayLogoPosition = self._settings.getSetting("overlay_logo_position", "bottom-left")
         self._recordEnabled = self._settings.getSetting("record_enabled", False)
-        self._sceneCardCustomText = self._settings.getSetting("scene_card_custom_text", "")
         self._updateBaseUrl = self._settings.getSetting("update_base_url", "")
-        # Scene card active state is transient; never auto-start with a card showing.
-        self._sceneCardActive = ""
 
         await Plugin.saveConfig(self)
         return
@@ -1828,22 +1419,7 @@ class Plugin:
         self._settings.setSetting("mic_enabled", self._micEnabled)
         self._settings.setSetting("mic_gain", self._micGain)
         self._settings.setSetting("noise_reduction_percent", self._noiseReductionPercent)
-        self._settings.setSetting("webcam_enabled", self._webcamEnabled)
-        self._settings.setSetting("webcam_device", self._webcamDevice)
-        self._settings.setSetting("webcam_position", self._webcamPosition)
-        self._settings.setSetting("webcam_size", self._webcamSize)
-        self._settings.setSetting("webcam_framerate", self._webcamFramerate)
-        self._settings.setSetting("overlay_text_enabled", self._overlayTextEnabled)
-        self._settings.setSetting("overlay_text", self._overlayText)
-        self._settings.setSetting("overlay_text_position", self._overlayTextPosition)
-        self._settings.setSetting("overlay_text_size", self._overlayTextSize)
-        self._settings.setSetting("overlay_timer_enabled", self._overlayTimerEnabled)
-        self._settings.setSetting("overlay_timer_mode", self._overlayTimerMode)
-        self._settings.setSetting("overlay_timer_position", self._overlayTimerPosition)
-        self._settings.setSetting("overlay_logo_enabled", self._overlayLogoEnabled)
-        self._settings.setSetting("overlay_logo_position", self._overlayLogoPosition)
         self._settings.setSetting("record_enabled", self._recordEnabled)
-        self._settings.setSetting("scene_card_custom_text", self._sceneCardCustomText)
         self._settings.setSetting("update_base_url", self._updateBaseUrl)
         return
 
